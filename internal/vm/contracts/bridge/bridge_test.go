@@ -1746,3 +1746,149 @@ func TestBridgeRedeemPreSporkOrMatchLegacy(t *testing.T) {
 		t.Fatalf("request after pre-spork Redeem = (%+v, %v), want Redeemed=1", req, err)
 	}
 }
+
+// TestBridgeSignatureLengthPrePostSpork pins the DynamicPlasmaSpork gate on
+// len(Signature) > 88 in UpdateWrapRequest and UnwrapToken: base64.StdEncoding
+// skips newlines, so a valid 88-char TSS signature with trailing "\n\n" (90
+// chars) decodes to the same 65 bytes. Pre-spork (go-zenon 0.0.10) accepts it
+// and stores the padded string verbatim; post-spork rejects it with
+// ErrInvalidECDSASignature.
+func TestBridgeSignatureLengthPrePostSpork(t *testing.T) {
+	t.Parallel()
+
+	c := NewContract(nil)
+	ctx := newTestVmCtx(200, 1_700_000_000, nil) // spork off
+	_, _, tssPriv, _ := bootstrapBridge(t, c, ctx, 0x58)
+
+	const (
+		netContract = "0x1111111111111111111111111111111111111111"
+		tokAddr     = "0x2222222222222222222222222222222222222222"
+		toAddr      = "0xAbCdEf0123456789AbCdEf0123456789AbCdEf01"
+	)
+	zts := makeZTS(0x72)
+	if err := SaveNetworkInfo(ctx, &NetworkInfo{
+		NetworkClass:    NetworkClassEVM,
+		Id:              1,
+		Name:            "eth",
+		ContractAddress: netContract,
+		TokenPairs: []TokenPair{{
+			TokenStandard: zts,
+			TokenAddress:  tokAddr,
+			Bridgeable:    true,
+			Redeemable:    true,
+			Owned:         false,
+			MinAmount:     common.FromUint64(1),
+			RedeemDelay:   5,
+		}},
+	}); err != nil {
+		t.Fatalf("SaveNetworkInfo: %v", err)
+	}
+	net, err := GetNetworkInfo(ctx, NetworkClassEVM, 1)
+	if err != nil {
+		t.Fatalf("GetNetworkInfo: %v", err)
+	}
+
+	wrapID1, wrapID2 := makeHash(881), makeHash(882)
+	for _, id := range []types.Hash{wrapID1, wrapID2} {
+		if err := SaveWrapTokenRequest(ctx, &WrapTokenRequest{
+			Id:            id,
+			NetworkClass:  NetworkClassEVM,
+			ChainId:       1,
+			ToAddress:     strings.ToLower(toAddr),
+			TokenStandard: zts,
+			TokenAddress:  tokAddr,
+			Amount:        common.FromUint64(500),
+			Fee:           common.ZeroUint256(),
+		}); err != nil {
+			t.Fatalf("SaveWrapTokenRequest(%s): %v", id, err)
+		}
+	}
+
+	recv := makeAddr(0x62)
+	amt := common.FromUint64(250)
+	tx1, tx2 := makeHash(883), makeHash(884)
+	wrapHash1, err := WrapMessageHash(net, &WrapTokenRequest{
+		Id:           wrapID1,
+		NetworkClass: NetworkClassEVM,
+		ChainId:      1,
+		ToAddress:    strings.ToLower(toAddr),
+		TokenAddress: tokAddr,
+		Amount:       common.FromUint64(500),
+		Fee:          common.ZeroUint256(),
+	})
+	if err != nil {
+		t.Fatalf("WrapMessageHash(id1): %v", err)
+	}
+	wrapHash2, err := WrapMessageHash(net, &WrapTokenRequest{
+		Id:           wrapID2,
+		NetworkClass: NetworkClassEVM,
+		ChainId:      1,
+		ToAddress:    strings.ToLower(toAddr),
+		TokenAddress: tokAddr,
+		Amount:       common.FromUint64(500),
+		Fee:          common.ZeroUint256(),
+	})
+	if err != nil {
+		t.Fatalf("WrapMessageHash(id2): %v", err)
+	}
+	unwrapHash1, err := UnwrapMessageHash(NetworkClassEVM, 1, tx1, 0, recv, tokAddr, amt)
+	if err != nil {
+		t.Fatalf("UnwrapMessageHash(tx1): %v", err)
+	}
+	unwrapHash2, err := UnwrapMessageHash(NetworkClassEVM, 1, tx2, 0, recv, tokAddr, amt)
+	if err != nil {
+		t.Fatalf("UnwrapMessageHash(tx2): %v", err)
+	}
+
+	wrapSig1 := signTSS(t, tssPriv, wrapHash1)
+	wrapSig2 := signTSS(t, tssPriv, wrapHash2)
+	unwrapSig1 := signTSS(t, tssPriv, unwrapHash1)
+	unwrapSig2 := signTSS(t, tssPriv, unwrapHash2)
+	if len(wrapSig1) != 88 || len(wrapSig2) != 88 || len(unwrapSig1) != 88 || len(unwrapSig2) != 88 {
+		t.Fatalf("expected 88-char base64 TSS signatures, got %d/%d/%d/%d", len(wrapSig1), len(wrapSig2), len(unwrapSig1), len(unwrapSig2))
+	}
+	paddedWrapSig1 := wrapSig1 + "\n\n"
+	paddedWrapSig2 := wrapSig2 + "\n\n"
+	paddedUnwrapSig1 := unwrapSig1 + "\n\n"
+	paddedUnwrapSig2 := unwrapSig2 + "\n\n"
+
+	// Pre-spork: a valid TSS signature padded with newlines decodes to the same
+	// 65 bytes and is stored verbatim (go-zenon 0.0.10 behavior).
+	uwr1, _ := ABI().PackMethod("UpdateWrapRequest", wrapID1, paddedWrapSig1)
+	if _, err := execMethod(t, c, ctx, SelectorUpdateWrapRequest, &nom.AccountBlock{Address: recv, Data: uwr1}); err != nil {
+		t.Fatalf("pre-spork UpdateWrapRequest(padded sig): %v", err)
+	}
+	if got, err := GetWrapTokenRequestById(ctx, wrapID1); err != nil || got.Signature != paddedWrapSig1 {
+		t.Fatalf("pre-spork stored wrap signature = (%q, %v), want verbatim %q", got.Signature, err, paddedWrapSig1)
+	}
+
+	unw1, _ := ABI().PackMethod("UnwrapToken", NetworkClassEVM, uint32(1), tx1, uint32(0), recv, tokAddr, amt, paddedUnwrapSig1)
+	if _, err := execMethod(t, c, ctx, SelectorUnwrapToken, &nom.AccountBlock{Address: recv, Data: unw1}); err != nil {
+		t.Fatalf("pre-spork UnwrapToken(padded sig): %v", err)
+	}
+	if got, err := GetUnwrapTokenRequest(ctx, tx1, 0); err != nil || got.Signature != paddedUnwrapSig1 {
+		t.Fatalf("pre-spork stored unwrap signature = (%q, %v), want verbatim %q", got.Signature, err, paddedUnwrapSig1)
+	}
+
+	// Post-spork: len(Signature) > 88 is rejected before signature verification.
+	ctx.sporks[types.DynamicPlasmaSpork] = true
+
+	uwr2Padded, _ := ABI().PackMethod("UpdateWrapRequest", wrapID2, paddedWrapSig2)
+	if _, err := execMethod(t, c, ctx, SelectorUpdateWrapRequest, &nom.AccountBlock{Address: recv, Data: uwr2Padded}); !errors.Is(err, vmerr.ErrInvalidECDSASignature) {
+		t.Fatalf("post-spork UpdateWrapRequest(padded sig) err = %v, want ErrInvalidECDSASignature", err)
+	}
+	unw2Padded, _ := ABI().PackMethod("UnwrapToken", NetworkClassEVM, uint32(1), tx2, uint32(0), recv, tokAddr, amt, paddedUnwrapSig2)
+	if _, err := execMethod(t, c, ctx, SelectorUnwrapToken, &nom.AccountBlock{Address: recv, Data: unw2Padded}); !errors.Is(err, vmerr.ErrInvalidECDSASignature) {
+		t.Fatalf("post-spork UnwrapToken(padded sig) err = %v, want ErrInvalidECDSASignature", err)
+	}
+
+	// Controls: the identical unpadded signatures succeed post-spork.
+	uwr2, _ := ABI().PackMethod("UpdateWrapRequest", wrapID2, wrapSig2)
+	if _, err := execMethod(t, c, ctx, SelectorUpdateWrapRequest, &nom.AccountBlock{Address: recv, Data: uwr2}); err != nil {
+		t.Fatalf("post-spork UpdateWrapRequest(unpadded control): %v", err)
+	}
+	unw2, _ := ABI().PackMethod("UnwrapToken", NetworkClassEVM, uint32(1), tx2, uint32(0), recv, tokAddr, amt, unwrapSig2)
+	if _, err := execMethod(t, c, ctx, SelectorUnwrapToken, &nom.AccountBlock{Address: recv, Data: unw2}); err != nil {
+		t.Fatalf("post-spork UnwrapToken(unpadded control): %v", err)
+	}
+}

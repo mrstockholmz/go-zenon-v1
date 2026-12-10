@@ -367,18 +367,14 @@ func TestTokenIssueMintBurnUpdateLifecycle(t *testing.T) {
 	}
 }
 
-// TestTokenBurnUnderflowRejectedUnconditionally pins the production Token.Burn
-// underflow guard (matching ledger Law 17): with all sporks off, burning more
-// than TotalSupply (or MaxSupply for non-mintable tokens) returns
-// ErrTokenInvalidAmount and leaves TotalSupply and MaxSupply unchanged.
-// TestTokenBurnUnderflowRejectedUnconditionally pins both sides of the
+// TestTokenBurnUnderflowPrePostSpork pins both sides of the
 // DynamicPlasmaSpork gate for Burn supply underflow (#160):
 //   - pre-spork legacy matches go-zenon BurnMethod.ReceiveBlock + math.U256 ABI
 //     pack: the two's-complement wrap applies (Burn 11 of total 10 succeeds and
 //     TotalSupply, and MaxSupply for non-mintable tokens, wrap mod 2^256);
 //   - post-spork hardening rejects with ErrTokenInvalidAmount and leaves token
 //     info untouched.
-func TestTokenBurnUnderflowRejectedUnconditionally(t *testing.T) {
+func TestTokenBurnUnderflowPrePostSpork(t *testing.T) {
 	t.Parallel()
 
 	c := token.NewContract(nil)
