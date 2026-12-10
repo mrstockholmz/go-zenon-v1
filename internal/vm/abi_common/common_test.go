@@ -569,6 +569,7 @@ func TestAddRewardUint256OverflowAndTimeChallengeOverflowSafe(t *testing.T) {
 	t.Parallel()
 
 	ctx := newMockVmContext(types.PillarContract, &nom.Momentum{Height: 100, TimestampUnix: 1_700_000_000}, nil)
+	ctx.sporks[types.DynamicPlasmaSpork] = true
 	addr := types.Address{0x00, 0x91}
 
 	// 1. AddReward pending ZNN overflow leaves pending deposit untouched.
@@ -618,5 +619,62 @@ func TestAddRewardUint256OverflowAndTimeChallengeOverflowSafe(t *testing.T) {
 	tcInfo, err := abi_common.GetTimeChallengeInfo(ctx, "SetTokenPair")
 	if err != nil || tcInfo == nil || tcInfo.ParamsHash != pHash || tcInfo.ChallengeStartHeight != startH {
 		t.Fatalf("TimeChallenge state mutated on wrapped not-due call: (%+v, %v)", tcInfo, err)
+	}
+}
+
+// TestAddRewardAndTimeChallengePreSporkWrappingLegacy pins the pre-spork
+// (DynamicPlasmaSpork OFF) legacy semantics this PR preserves, matching
+// go-zenon addReward + math.U256 ABI pack:
+//   - AddReward uint256 overflow wraps mod 2^256 in BOTH the pending deposit
+//     and the epoch history instead of rejecting (#160 pre-spork behavior);
+//   - TimeChallenge uses start+delay >= frontier, so start near MaxUint64 with
+//     a wrapping delay executes at the frontier (no ErrTimeChallengeNotDue).
+func TestAddRewardAndTimeChallengePreSporkWrappingLegacy(t *testing.T) {
+	t.Parallel()
+
+	ctx := newMockVmContext(types.PillarContract, &nom.Momentum{Height: 100, TimestampUnix: 1_700_000_000}, nil) // spork off
+	addr := types.Address{0x00, 0x93}
+	maxU256 := common.MaxUint256()
+
+	// 1. AddReward overflow succeeds pre-spork and wraps both records to 0.
+	if err := abi_common.SaveRewardDeposit(ctx, &abi_common.RewardDeposit{
+		Address: addr, Znn: maxU256, Qsr: common.ZeroUint256(),
+	}); err != nil {
+		t.Fatalf("SaveRewardDeposit: %v", err)
+	}
+	if err := abi_common.SaveRewardDepositHistory(ctx, &abi_common.RewardDepositHistory{
+		Address: addr, Epoch: 1, Znn: maxU256, Qsr: common.ZeroUint256(),
+	}); err != nil {
+		t.Fatalf("SaveRewardDepositHistory: %v", err)
+	}
+	if err := abi_common.AddReward(ctx, 1, addr, common.OneUint256(), common.ZeroUint256()); err != nil {
+		t.Fatalf("pre-spork AddReward overflow = %v, want nil (wrapping)", err)
+	}
+	dep, err := abi_common.GetRewardDeposit(ctx, addr)
+	if err != nil || dep.Znn != common.ZeroUint256() {
+		t.Fatalf("pre-spork wrapped pending deposit = (%+v, %v), want Znn=0", dep, err)
+	}
+	hist, err := abi_common.GetRewardDepositHistory(ctx, addr, 1)
+	if err != nil || hist.Znn != common.ZeroUint256() {
+		t.Fatalf("pre-spork wrapped history deposit = (%+v, %v), want Znn=0", hist, err)
+	}
+
+	// 2. TimeChallenge under uint64 wrap executes pre-spork (legacy start+delay).
+	pHash := types.Hash{0xee, 0xff}
+	const startH uint64 = math.MaxUint64 - 5
+	const delay uint64 = 20
+	ctx.frontier.Height = startH
+	started, err := abi_common.TimeChallenge(ctx, "SetTokenPair", pHash, delay)
+	if err != nil || !started {
+		t.Fatalf("pre-spork TimeChallenge start = (%v, %v), want (true, nil)", started, err)
+	}
+	ctx.frontier.Height = math.MaxUint64 - 1
+	executed, err := abi_common.TimeChallenge(ctx, "SetTokenPair", pHash, delay)
+	if err != nil || executed {
+		t.Fatalf("pre-spork TimeChallenge under wrap = (%v, %v), want (false, nil) (executes)", executed, err)
+	}
+	tcInfo, err := abi_common.GetTimeChallengeInfo(ctx, "SetTokenPair")
+	if err != nil || tcInfo == nil || tcInfo.ParamsHash != types.ZeroHash || tcInfo.ChallengeStartHeight != startH {
+		t.Fatalf("pre-spork TimeChallenge info after execution = (%+v, %v), want ParamsHash cleared, start %d", tcInfo, err, startH)
 	}
 }

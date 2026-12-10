@@ -1471,7 +1471,7 @@ func TestP5_14_P5_17_SetAllowKeyGenAndSetOrchestratorInfoOrder(t *testing.T) {
 }
 
 // TestBridgeRedeemRequiresExactPairAndRedeemable pins the production Bridge.Redeem
-// guard (matching bridge_swap Law 6):
+// guard (matching bridge_swap Law 6) WITH DynamicPlasmaSpork active:
 //   - matching TokenStandard with changed TokenAddress returns ErrTokenNotFound
 //     and leaves the unwrap request unredeemed;
 //   - matching (TokenStandard, TokenAddress) with Redeemable=false returns
@@ -1482,6 +1482,7 @@ func TestBridgeRedeemRequiresExactPairAndRedeemable(t *testing.T) {
 
 	c := NewContract(nil)
 	ctx := newTestVmCtx(200, 1_700_000_000, nil)
+	ctx.sporks[types.DynamicPlasmaSpork] = true
 	bootstrapBridge(t, c, ctx, 0x57)
 
 	user := makeAddr(0x61)
@@ -1680,5 +1681,68 @@ func TestBridgeRemoveTokenPairZeroZTSParity(t *testing.T) {
 		Address: admin, Amount: common.ZeroUint256(), Data: setZeroZTS,
 	}); !errors.Is(err, vmerr.ErrForbiddenParam) {
 		t.Fatalf("SetTokenPair(ZeroZTS) ValidateSendBlock = %v, want ErrForbiddenParam", err)
+	}
+}
+
+// TestBridgeRedeemPreSporkOrMatchLegacy pins the pre-spork (DynamicPlasmaSpork
+// OFF) legacy Redeem semantics this PR preserves: the token pair is matched by
+// TokenStandard OR TokenAddress, so a request whose TokenAddress changed but
+// whose TokenStandard still matches redeems successfully (no Redeemable check).
+func TestBridgeRedeemPreSporkOrMatchLegacy(t *testing.T) {
+	t.Parallel()
+
+	c := NewContract(nil)
+	ctx := newTestVmCtx(200, 1_700_000_000, nil) // spork off
+	bootstrapBridge(t, c, ctx, 0x57)
+
+	user := makeAddr(0x61)
+	zts := makeZTS(0x71)
+	origAddr := "0x00000000000000000000000000000000000000aa"
+	changedAddr := "0x00000000000000000000000000000000000000bb"
+	txHash := makeHash(977)
+
+	if err := SaveUnwrapTokenRequest(ctx, &UnwrapTokenRequest{
+		RegistrationMomentumHeight: 100,
+		NetworkClass:               1,
+		ChainId:                    1,
+		TransactionHash:            txHash,
+		LogIndex:                   0,
+		ToAddress:                  user,
+		TokenAddress:               origAddr,
+		TokenStandard:              zts,
+		Amount:                     common.FromUint64(50),
+	}); err != nil {
+		t.Fatalf("SaveUnwrapTokenRequest: %v", err)
+	}
+	if err := ctx.AddBalance(zts, common.FromUint64(100)); err != nil {
+		t.Fatalf("AddBalance: %v", err)
+	}
+	// TokenStandard matches, TokenAddress changed: pre-spork OR match accepts it.
+	if err := SaveNetworkInfo(ctx, &NetworkInfo{
+		NetworkClass: 1,
+		Id:           1,
+		Name:         "eth",
+		TokenPairs: []TokenPair{{
+			TokenStandard: zts,
+			TokenAddress:  changedAddr,
+			Bridgeable:    true,
+			Redeemable:    true,
+			Owned:         false,
+			RedeemDelay:   5,
+		}},
+	}); err != nil {
+		t.Fatalf("SaveNetworkInfo(changedAddr): %v", err)
+	}
+
+	redeemData, _ := ABI().PackMethod("Redeem", txHash, uint32(0))
+	descs, err := execMethod(t, c, ctx, SelectorRedeem, &nom.AccountBlock{
+		Address: user, Data: redeemData,
+	})
+	if err != nil || len(descs) != 1 || descs[0].Amount != common.FromUint64(50) {
+		t.Fatalf("pre-spork Redeem(changed TokenAddress, ZTS match) = (%+v, %v), want 1 payout descendant of 50", descs, err)
+	}
+	req, err := GetUnwrapTokenRequest(ctx, txHash, 0)
+	if err != nil || req.Redeemed != 1 {
+		t.Fatalf("request after pre-spork Redeem = (%+v, %v), want Redeemed=1", req, err)
 	}
 }

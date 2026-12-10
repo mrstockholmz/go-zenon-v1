@@ -23,6 +23,7 @@ type tokenTestCtx struct {
 	as       *chain.AccountStore
 	frontier *nom.Momentum
 	params   *common.ProtocolParams
+	sporks   map[types.Hash]bool
 }
 
 func newTokenTestCtx(params *common.ProtocolParams) *tokenTestCtx {
@@ -32,6 +33,7 @@ func newTokenTestCtx(params *common.ProtocolParams) *tokenTestCtx {
 		as:       chain.NewAccountStoreOverlay(types.TokenContract, ov),
 		frontier: &nom.Momentum{ChainIdentifier: 1, Height: 100, TimestampUnix: 1_700_000_000},
 		params:   params,
+		sporks:   make(map[types.Hash]bool),
 	}
 }
 
@@ -41,7 +43,7 @@ func (c *tokenTestCtx) FrontierMomentum() *nom.Momentum               { return c
 func (c *tokenTestCtx) GetBlock() *nom.AccountBlock                   { return nil }
 func (c *tokenTestCtx) Params() *common.ProtocolParams                { return c.params }
 func (c *tokenTestCtx) EpochStatsProvider() engine.EpochStatsProvider { return nil }
-func (c *tokenTestCtx) IsSporkActive(types.Hash) bool                 { return false }
+func (c *tokenTestCtx) IsSporkActive(id types.Hash) bool              { return c.sporks[id] }
 func (c *tokenTestCtx) SporkMask() uint8                              { return 0 }
 func (c *tokenTestCtx) GetStorage(key []byte) ([]byte, error) {
 	v, ok, err := c.as.GetStorage(key)
@@ -369,6 +371,13 @@ func TestTokenIssueMintBurnUpdateLifecycle(t *testing.T) {
 // underflow guard (matching ledger Law 17): with all sporks off, burning more
 // than TotalSupply (or MaxSupply for non-mintable tokens) returns
 // ErrTokenInvalidAmount and leaves TotalSupply and MaxSupply unchanged.
+// TestTokenBurnUnderflowRejectedUnconditionally pins both sides of the
+// DynamicPlasmaSpork gate for Burn supply underflow (#160):
+//   - pre-spork legacy matches go-zenon BurnMethod.ReceiveBlock + math.U256 ABI
+//     pack: the two's-complement wrap applies (Burn 11 of total 10 succeeds and
+//     TotalSupply, and MaxSupply for non-mintable tokens, wrap mod 2^256);
+//   - post-spork hardening rejects with ErrTokenInvalidAmount and leaves token
+//     info untouched.
 func TestTokenBurnUnderflowRejectedUnconditionally(t *testing.T) {
 	t.Parallel()
 
@@ -386,40 +395,71 @@ func TestTokenBurnUnderflowRejectedUnconditionally(t *testing.T) {
 			name = "mintable"
 		}
 		t.Run(name, func(t *testing.T) {
-			ctx := newTokenTestCtx(nil) // zero sporks enabled
-			zts := types.ZenonTokenStandard{0xaa, 0xbb, byte(map[bool]int{false: 1, true: 2}[mintable])}
+			amount := common.FromUint64(11)
 			initTotal := common.FromUint64(10)
 			initMax := common.FromUint64(10)
 			if mintable {
 				initMax = common.FromUint64(100)
 			}
-			if err := token.SaveTokenInfo(ctx, &token.TokenInfo{
-				TokenStandard: zts,
-				Owner:         owner,
-				TokenName:     "GuardTok",
-				TokenSymbol:   "GTK",
-				TotalSupply:   initTotal,
-				MaxSupply:     initMax,
-				Decimals:      8,
-				IsMintable:    mintable,
-				IsBurnable:    true,
-			}); err != nil {
-				t.Fatalf("SaveTokenInfo: %v", err)
+			seed := func() (*tokenTestCtx, types.ZenonTokenStandard) {
+				ctx := newTokenTestCtx(nil)
+				zts := types.ZenonTokenStandard{0xaa, 0xbb, byte(map[bool]int{false: 1, true: 2}[mintable])}
+				if err := token.SaveTokenInfo(ctx, &token.TokenInfo{
+					TokenStandard: zts,
+					Owner:         owner,
+					TokenName:     "GuardTok",
+					TokenSymbol:   "GTK",
+					TotalSupply:   initTotal,
+					MaxSupply:     initMax,
+					Decimals:      8,
+					IsMintable:    mintable,
+					IsBurnable:    true,
+				}); err != nil {
+					t.Fatalf("SaveTokenInfo: %v", err)
+				}
+				if err := ctx.AddBalance(zts, amount); err != nil {
+					t.Fatalf("AddBalance: %v", err)
+				}
+				return ctx, zts
 			}
-			if err := ctx.AddBalance(zts, common.FromUint64(11)); err != nil {
-				t.Fatalf("AddBalance: %v", err)
+			burn := func(ctx *tokenTestCtx, zts types.ZenonTokenStandard) error {
+				_, err := burnM.ReceiveBlock(ctx, &nom.AccountBlock{
+					Address:       owner,
+					TokenStandard: zts,
+					Amount:        amount,
+					Data:          burnData,
+				})
+				return err
 			}
 
-			_, err := burnM.ReceiveBlock(ctx, &nom.AccountBlock{
-				Address:       owner,
-				TokenStandard: zts,
-				Amount:        common.FromUint64(11),
-				Data:          burnData,
-			})
-			if !errors.Is(err, vmerr.ErrTokenInvalidAmount) {
+			// 1. Pre-spork legacy: the underflow wraps mod 2^256 instead of rejecting.
+			ctxLegacy, zts := seed()
+			if err := burn(ctxLegacy, zts); err != nil {
+				t.Fatalf("pre-spork Burn(11 > total 10, mintable=%v) = %v, want nil (wrapping)", mintable, err)
+			}
+			info, err := token.GetTokenInfo(ctxLegacy, zts)
+			if err != nil {
+				t.Fatalf("GetTokenInfo: %v", err)
+			}
+			wantTotal, _ := initTotal.Sub(amount)
+			if info.TotalSupply != wantTotal {
+				t.Fatalf("pre-spork wrapped TotalSupply = %s, want %s", info.TotalSupply, wantTotal)
+			}
+			wantMax := initMax
+			if !mintable {
+				wantMax, _ = initMax.Sub(amount)
+			}
+			if info.MaxSupply != wantMax {
+				t.Fatalf("pre-spork MaxSupply = %s, want %s", info.MaxSupply, wantMax)
+			}
+
+			// 2. Post-spork hardening: rejected, token info untouched.
+			ctx, zts := seed()
+			ctx.sporks[types.DynamicPlasmaSpork] = true
+			if err := burn(ctx, zts); !errors.Is(err, vmerr.ErrTokenInvalidAmount) {
 				t.Fatalf("Burn(11 > total 10, mintable=%v) = %v, want ErrTokenInvalidAmount", mintable, err)
 			}
-			info, err := token.GetTokenInfo(ctx, zts)
+			info, err = token.GetTokenInfo(ctx, zts)
 			if err != nil {
 				t.Fatalf("GetTokenInfo: %v", err)
 			}
