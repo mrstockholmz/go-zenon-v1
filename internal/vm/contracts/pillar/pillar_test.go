@@ -565,7 +565,20 @@ func TestPillarUpdateRewardsEpochTermsZeroBackerFallbackAndCap50(t *testing.T) {
 	}
 
 	// Post-DP MaxRewardEpochsPerCall = 50 cap test vs pre-DP uncapped!
+	seedPillarsP1P2 := func(target abi_common.VmContext) {
+		_ = pillar.SavePillarInfo(target, &pillar.PillarInfo{
+			Name: "P1", BlockProducingAddress: prod1, RewardWithdrawAddress: rew1, StakeAddress: stake1,
+			Amount: common.FromUint64(1_500_000_000_000), RegistrationTime: int64(t0),
+			GiveBlockRewardPercentage: 10, GiveDelegateRewardPercentage: 50, PillarType: pillar.PillarTypeNormal,
+		})
+		_ = pillar.SavePillarInfo(target, &pillar.PillarInfo{
+			Name: "P2", BlockProducingAddress: prod2, RewardWithdrawAddress: rew2, StakeAddress: stake2,
+			Amount: common.FromUint64(1_500_000_000_000), RegistrationTime: int64(t0),
+			GiveBlockRewardPercentage: 40, GiveDelegateRewardPercentage: 60, PillarType: pillar.PillarTypeNormal,
+		})
+	}
 	ctxCap := newPillarTestCtx(300, t0+65*86_400+3_600, params)
+	seedPillarsP1P2(ctxCap)
 	ctxCap.provider = prov
 	ctxCap.sporks[types.DynamicPlasmaSpork] = true
 	if _, err := updM.ReceiveBlock(ctxCap, &nom.AccountBlock{Address: stake1, Data: abi_common.PackUpdate()}); err != nil {
@@ -577,6 +590,7 @@ func TestPillarUpdateRewardsEpochTermsZeroBackerFallbackAndCap50(t *testing.T) {
 	}
 
 	ctxPre := newPillarTestCtx(300, t0+65*86_400+3_600, params)
+	seedPillarsP1P2(ctxPre)
 	ctxPre.provider = prov
 	if _, err := updM.ReceiveBlock(ctxPre, &nom.AccountBlock{Address: stake1, Data: abi_common.PackUpdate()}); err != nil {
 		t.Fatalf("pre-DP Update(65 due): %v", err)
@@ -595,6 +609,11 @@ func TestPillarUpdateRewardsEpochTermsZeroBackerFallbackAndCap50(t *testing.T) {
 	}
 	ctxCustom := newPillarTestCtx(300, t0+86_400+3_600, doubleZnnParams)
 	ctxCustom.provider = prov
+	_ = pillar.SavePillarInfo(ctxCustom, &pillar.PillarInfo{
+		Name: "P1", BlockProducingAddress: prod1, RewardWithdrawAddress: rew1, StakeAddress: stake1,
+		Amount: common.FromUint64(1_500_000_000_000), RegistrationTime: int64(t0),
+		GiveBlockRewardPercentage: 10, GiveDelegateRewardPercentage: 50, PillarType: pillar.PillarTypeNormal,
+	})
 	_ = pillar.SavePillarInfo(ctxCustom, &pillar.PillarInfo{
 		Name: "P2", BlockProducingAddress: prod2, RewardWithdrawAddress: rew2, StakeAddress: stake2,
 		Amount: common.FromUint64(1_500_000_000_000), RegistrationTime: int64(t0),
@@ -736,6 +755,12 @@ func TestP4_02_PillarUpdateZeroWeightAndZeroToGiveBackersWriteRewardRecords(t *t
 		t.Fatalf("NewProtocolParams: %v", err)
 	}
 	ctxCustomDP := newPillarTestCtx(300, t0+65*86_400+3_600, customParams)
+	for _, nm := range []string{"P1", "P2", "P3"} {
+		info, _ := pillar.GetPillarInfo(ctx, nm)
+		if info != nil {
+			_ = pillar.SavePillarInfo(ctxCustomDP, info)
+		}
+	}
 	ctxCustomDP.provider = prov
 	ctxCustomDP.sporks[customDP] = true // ONLY custom ID active, NOT default global!
 	if _, err := pillar.NewContract(customParams).GetMethod(abi_common.SelectorUpdate); !err {

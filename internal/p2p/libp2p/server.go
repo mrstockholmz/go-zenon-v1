@@ -1523,7 +1523,7 @@ func (s *Libp2pServer) setupStream(
 		return false
 	}
 
-	if remoteHS.Version < p2p.BaseProtocolVersion {
+	if remoteHS.Version != p2p.BaseProtocolVersion {
 		writeStreamDisc(stream, p2p.DiscIncompatibleVersion, discWriteTimeout)
 		_ = stream.Reset()
 		s.closeConnIfDisconnected(stream, expectedNodeID)

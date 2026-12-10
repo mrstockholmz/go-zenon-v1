@@ -1632,7 +1632,18 @@ func evalRWPillarRew(pMom, dMom, prod, expN, wP, bExpTot, wTot uint64) (uint64, 
 			},
 		}
 		if bExpTot > expN {
-			// Unregistered dummy entry adjusts B_exp_total to exact bExpTot.
+			// Auxiliary registered pillar adjusts B_exp_total to exact bExpTot.
+			if err := pillar.SavePillarInfo(ctx, &pillar.PillarInfo{
+				Name:                  "P_OTHER",
+				BlockProducingAddress: rwAddr(9112),
+				RewardWithdrawAddress: rwAddr(9111),
+				StakeAddress:          rwAddr(9113),
+				Amount:                common.FromUint64(1_500_000_000_000),
+				RegistrationTime:      int64(rwBaseT0),
+				PillarType:            pillar.PillarTypeNormal,
+			}); err != nil {
+				return 0, err
+			}
 			pilStats["P_OTHER"] = &engine.PillarEpochStat{
 				Name:             "P_OTHER",
 				ProducedBlockNum: 0,
@@ -1732,7 +1743,13 @@ func evalRWPillarSplit(br, dr, gb, gd, totalW uint64, ws []uint64) (owner, tg ui
 			return 0, nil, err
 		}
 
-		dels := map[string]*engine.PillarDelegationDetail{}
+		dels := map[string]*engine.PillarDelegationDetail{
+			"P1": {
+				Name:    "P1",
+				Weight:  common.ZeroUint256(),
+				Backers: map[types.Address]common.Uint256{},
+			},
+		}
 		if tw > 0 {
 			bMap := make(map[types.Address]common.Uint256, len(weights)+1)
 			var wSum uint64

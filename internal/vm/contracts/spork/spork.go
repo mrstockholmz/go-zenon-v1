@@ -200,7 +200,7 @@ func (m *CreateSporkMethod) validateSend(block *nom.AccountBlock, params *common
 	if repack {
 		packed, err := ABI().PackMethod("CreateSpork", param.Name, param.Description)
 		if err != nil {
-			return nil, err
+			return nil, vmerr.ErrForbiddenParam
 		}
 		block.Data = packed
 	}

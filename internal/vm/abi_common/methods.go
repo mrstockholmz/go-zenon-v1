@@ -87,28 +87,27 @@ func AddReward(ctx VmContext, epoch uint64, addr types.Address, znn, qsr common.
 	if err != nil {
 		return err
 	}
-	nextZnn, ov1 := dep.Znn.Add(znn)
-	nextQsr, ov2 := dep.Qsr.Add(qsr)
-	if ov1 || ov2 {
-		return errUint256Overflow
-	}
-	dep.Znn = nextZnn
-	dep.Qsr = nextQsr
-	if err := SaveRewardDeposit(ctx, dep); err != nil {
-		return err
-	}
-
 	hist, err := GetRewardDepositHistory(ctx, addr, epoch)
 	if err != nil {
 		return err
 	}
-	histZnn, ov3 := hist.Znn.Add(znn)
-	histQsr, ov4 := hist.Qsr.Add(qsr)
-	if ov3 || ov4 {
-		return errUint256Overflow
+	hardened := IsConsensusHardeningEnforced(ctx)
+	// Pre-spork matches go-zenon addReward + math.U256 ABI pack (mod 2^256 wrap);
+	// post-spork checks all four sums before writing either record (#160).
+	nextDepZnn, ovDepZnn := dep.Znn.Add(znn)
+	nextDepQsr, ovDepQsr := dep.Qsr.Add(qsr)
+	nextHistZnn, ovHistZnn := hist.Znn.Add(znn)
+	nextHistQsr, ovHistQsr := hist.Qsr.Add(qsr)
+	if hardened && (ovDepZnn || ovDepQsr || ovHistZnn || ovHistQsr) {
+		return vmerr.ErrInvalidTokenOrAmount
 	}
-	hist.Znn = histZnn
-	hist.Qsr = histQsr
+	dep.Znn = nextDepZnn
+	dep.Qsr = nextDepQsr
+	if err := SaveRewardDeposit(ctx, dep); err != nil {
+		return err
+	}
+	hist.Znn = nextHistZnn
+	hist.Qsr = nextHistQsr
 	return SaveRewardDepositHistory(ctx, hist)
 }
 
@@ -175,7 +174,11 @@ func TimeChallenge(ctx VmContext, methodName string, paramsHash types.Hash, dela
 		}
 		return true, nil
 	}
-	if frontier.Height <= info.ChallengeStartHeight || frontier.Height-info.ChallengeStartHeight <= delay {
+	if IsConsensusHardeningEnforced(ctx) {
+		if frontier.Height <= info.ChallengeStartHeight || frontier.Height-info.ChallengeStartHeight <= delay {
+			return false, vmerr.ErrTimeChallengeNotDue
+		}
+	} else if info.ChallengeStartHeight+delay >= frontier.Height {
 		return false, vmerr.ErrTimeChallengeNotDue
 	}
 	info.ParamsHash = types.ZeroHash
@@ -305,9 +308,9 @@ func (m DepositQsrMethod) ReceiveBlock(ctx VmContext, sendBlock *nom.AccountBloc
 	if err != nil {
 		return nil, err
 	}
-	next, overflow := dep.Qsr.Add(sendBlock.Amount)
-	if overflow {
-		return nil, errUint256Overflow
+	next, ov := dep.Qsr.Add(sendBlock.Amount)
+	if IsConsensusHardeningEnforced(ctx) && ov {
+		return nil, vmerr.ErrInvalidTokenOrAmount
 	}
 	if err := SaveQsrDeposit(ctx, sendBlock.Address, next); err != nil {
 		return nil, err

@@ -98,6 +98,13 @@ func DynamicPlasmaSporkID(ctx VmContext, fallback *common.ProtocolParams) types.
 	return types.Hash(resolveContextParams(ctx, fallback).Config().DynamicPlasmaSporkID)
 }
 
+// IsConsensusHardeningEnforced reports whether the 0.0.11 consensus-hardening
+// validation rules are active at ctx's momentum (backed on-chain by
+// DynamicPlasmaSpork; see 0x3639/go-zenon-v1#167 and zenon-network/go-zenon#358).
+func IsConsensusHardeningEnforced(ctx VmContext) bool {
+	return ctx != nil && ctx.IsSporkActive(DynamicPlasmaSporkID(ctx, nil))
+}
+
 // EmbeddedRefundSporkID returns the configured EmbeddedRefundSpork ID from ctx/fallback params.
 func EmbeddedRefundSporkID(ctx VmContext, fallback *common.ProtocolParams) types.Hash {
 	return types.Hash(resolveContextParams(ctx, fallback).Config().EmbeddedRefundSporkID)
@@ -109,9 +116,13 @@ func EpochRewardTermsSporkID(ctx VmContext, fallback *common.ProtocolParams) typ
 }
 
 // ResolveSporkAddress returns the genesis spork authority address from params,
-// falling back to types.DefaultSporkAddress when params is nil or unbound.
+// falling back to types.DefaultSporkAddress only when params is nil or has not
+// yet bound a genesis SporkAddress (preserving explicit ZeroAddress bindings).
 func ResolveSporkAddress(params *common.ProtocolParams) types.Address {
 	if params != nil {
+		if params.HasBoundSporkAddress() {
+			return types.Address(params.SporkAddress())
+		}
 		if addr := types.Address(params.SporkAddress()); !addr.IsZero() {
 			return addr
 		}
@@ -120,9 +131,13 @@ func ResolveSporkAddress(params *common.ProtocolParams) types.Address {
 }
 
 // ResolveCommunitySporkAddress returns the community spork authority address
-// from params, falling back to vmerr.CommunitySporkAddress.
+// from params, falling back to vmerr.CommunitySporkAddress only when params is nil
+// or constructed without NewProtocolParams.
 func ResolveCommunitySporkAddress(params *common.ProtocolParams) types.Address {
 	if params != nil {
+		if params.HasBoundCommunitySporkAddress() {
+			return types.Address(params.CommunitySporkAddress())
+		}
 		if addr := types.Address(params.CommunitySporkAddress()); !addr.IsZero() {
 			return addr
 		}

@@ -164,6 +164,9 @@ func TestBIP340OfficialVectors(t *testing.T) {
 		if got := VerifyBIP340(pk, msg, sig); got != tc.valid {
 			t.Fatalf("vector %d (%s): VerifyBIP340 = %v, want %v", tc.index, tc.comment, got, tc.valid)
 		}
+		if got := VerifyBIP340Strict(pk, msg, sig); got != tc.valid {
+			t.Fatalf("vector %d (%s): VerifyBIP340Strict = %v, want %v", tc.index, tc.comment, got, tc.valid)
+		}
 
 		if tc.seckey != "" {
 			sk, _ := hex.DecodeString(tc.seckey)
@@ -235,6 +238,53 @@ func TestBIP340RawDigestNoDoubleHashAndLiftX(t *testing.T) {
 	}
 	if VerifyBIP340(pk[:], rawMsg32[:31], sig[:]) {
 		t.Fatal("VerifyBIP340 accepted 31-byte message")
+	}
+}
+
+func TestBIP340ChallengeModNParity(t *testing.T) {
+	t.Parallel()
+
+	// Construct P = d*G and R = k*G with even Y coordinates, and challenge = secp256k1.N + 1
+	// (so challenge >= N, and challenge mod N == 1).
+	var dBytes [32]byte
+	dBytes[31] = 3
+	d, _ := scSecpFromBE32Strict(dBytes[:])
+	px, py, _ := jacScalarBaseMult(d).toAffine()
+	if py.isOdd() {
+		d = scSecpNeg(d)
+		px, _, _ = jacScalarBaseMult(d).toAffine()
+	}
+	pk := toBE32(px)
+
+	var kBytes [32]byte
+	kBytes[31] = 7
+	k, _ := scSecpFromBE32Strict(kBytes[:])
+	rx, ry, _ := jacScalarBaseMult(k).toAffine()
+	if ry.isOdd() {
+		k = scSecpNeg(k)
+		rx, _, _ = jacScalarBaseMult(k).toAffine()
+	}
+
+	nPlusOneBytes, err := hex.DecodeString("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chalHash [32]byte
+	copy(chalHash[:], nPlusOneBytes)
+	e := scSecpReduce256(fromBE32(chalHash[:]))
+	s := scSecpAdd(k, scSecpMul(e, d))
+	sBytes := toBE32(s)
+	rBytes := toBE32(rx)
+
+	var sig [64]byte
+	copy(sig[0:32], rBytes[:])
+	copy(sig[32:64], sBytes[:])
+
+	if VerifyBIP340WithChallenge(pk[:], sig[:], chalHash, false) {
+		t.Fatal("pre-spork VerifyBIP340WithChallenge(strictModN=false) accepted challenge >= N")
+	}
+	if !VerifyBIP340WithChallenge(pk[:], sig[:], chalHash, true) {
+		t.Fatal("post-spork VerifyBIP340WithChallenge(strictModN=true) rejected valid challenge >= N")
 	}
 }
 

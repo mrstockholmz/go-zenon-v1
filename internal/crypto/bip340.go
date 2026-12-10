@@ -72,10 +72,34 @@ func BIP340Pubkey(priv32 []byte) ([32]byte, error) {
 }
 
 // VerifyBIP340 verifies a 64-byte BIP-340 Schnorr signature against a 32-byte x-only
-// public key and raw 32-byte message msg32.
+// public key and raw 32-byte message msg32 using legacy go-zenon / btcec/v2
+// verification rules (rejecting challenge hashes >= secp256k1.N).
 // Consensus rule: msg32 is hashed directly into BIP0340/challenge with NO extra SHA-256 pre-hash.
 func VerifyBIP340(pk32, msg32, sig64 []byte) bool {
 	if len(pk32) != 32 || len(msg32) != 32 || len(sig64) != 64 {
+		return false
+	}
+	chalHash := bip340TaggedHash(bip340TagChallenge, sig64[0:32], pk32, msg32)
+	return VerifyBIP340WithChallenge(pk32, sig64, chalHash, false)
+}
+
+// VerifyBIP340Strict verifies a 64-byte BIP-340 Schnorr signature reducing the
+// 256-bit challenge hash modulo secp256k1.N per BIP-340 Step 5 (#163, enforced
+// post-DynamicPlasmaSpork).
+func VerifyBIP340Strict(pk32, msg32, sig64 []byte) bool {
+	if len(pk32) != 32 || len(msg32) != 32 || len(sig64) != 64 {
+		return false
+	}
+	chalHash := bip340TaggedHash(bip340TagChallenge, sig64[0:32], pk32, msg32)
+	return VerifyBIP340WithChallenge(pk32, sig64, chalHash, true)
+}
+
+// VerifyBIP340WithChallenge verifies a 64-byte BIP-340 signature against an
+// explicit 32-byte BIP0340/challenge hash, either rejecting challenge >= N
+// (!strictModN, pre-spork btcec/v2 compatibility) or reducing modulo N
+// (strictModN, BIP-340 Step 5).
+func VerifyBIP340WithChallenge(pk32, sig64 []byte, chalHash [32]byte, strictModN bool) bool {
+	if len(pk32) != 32 || len(sig64) != 64 {
 		return false
 	}
 	px, py, err := liftXPoint(pk32)
@@ -93,8 +117,16 @@ func VerifyBIP340(pk32, msg32, sig64 []byte) bool {
 	}
 	s := scSecp(sRaw)
 
-	chalHash := bip340TaggedHash(bip340TagChallenge, sig64[0:32], pk32, msg32)
-	e := scSecpReduce256(fromBE32(chalHash[:]))
+	eRaw := fromBE32(chalHash[:])
+	var e scSecp
+	if !strictModN {
+		if cmp256(eRaw, secpN) >= 0 {
+			return false
+		}
+		e = scSecp(eRaw)
+	} else {
+		e = scSecpReduce256(eRaw)
+	}
 
 	R := fastMulAddPublic(s, scSecpNeg(e), feFromArr(px), feFromArr(py))
 	if R.isInf() {
@@ -165,7 +197,11 @@ func SignBIP340(priv32, msg32, auxRand32 []byte) ([64]byte, error) {
 
 	rxBytes := toBE32(rx)
 	chalHash := bip340TaggedHash(bip340TagChallenge, rxBytes[:], pxBytes[:], msg32)
-	e := scSecpReduce256(fromBE32(chalHash[:]))
+	eRaw := fromBE32(chalHash[:])
+	if cmp256(eRaw, secpN) >= 0 {
+		return sig, ErrBIP340SignFailure
+	}
+	e := scSecp(eRaw)
 
 	s := scSecpAdd(k, scSecpMul(e, d))
 	sBytes := toBE32(s)

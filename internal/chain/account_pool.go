@@ -737,6 +737,38 @@ func (ap *AccountPool) GetUncommittedAccountBlocksByAddress(addr types.Address) 
 	return out
 }
 
+// GetUncommittedAccountBlocksExpanded returns deep copies of all uncommitted
+// blocks for addr in ascending height order, expanding any ContractSend
+// DescendantBlocks in slice order immediately before their parent
+// ContractReceive (matching go-zenon accountPool.GetUncommittedAccountBlocksByAddress).
+func (ap *AccountPool) GetUncommittedAccountBlocksExpanded(addr types.Address) []*nom.AccountBlock {
+	ap.mu.RLock()
+	defer ap.mu.RUnlock()
+	mgr, ok := ap.managers[addr]
+	if !ok || len(mgr.entries) == 0 {
+		return nil
+	}
+	total := len(mgr.entries)
+	for _, e := range mgr.entries {
+		if e.block != nil {
+			total += len(e.block.DescendantBlocks)
+		}
+	}
+	out := make([]*nom.AccountBlock, 0, total)
+	for _, e := range mgr.entries {
+		if e.block == nil {
+			continue
+		}
+		for _, d := range e.block.DescendantBlocks {
+			if d != nil {
+				out = append(out, d.Copy())
+			}
+		}
+		out = append(out, e.block.Copy())
+	}
+	return out
+}
+
 // SnapshotUncommittedUserBlocks returns deep copies of up to maxBlocks
 // uncommitted blocks for non-embedded addr in ascending height order paired
 // with their admission momentum height. Returns nil on miss or embedded addr
@@ -1012,6 +1044,56 @@ func (ap *AccountPool) GetFrontierAccountStore(addr types.Address) (*AccountStor
 		applyPatchToOverlay(ov, entries[i].storedPatch)
 	}
 	return NewAccountStoreReader(addr, &overlayKVReader{ov: ov}, nil, nil), ap.releaseFuncFor(view)
+}
+
+// FrontierAccountStoreOverMomentumStore returns a read-only AccountStore at
+// addr's latest state (ms's committed frontier + any uncommitted AccountPool
+// blocks linking cleanly to it) WITHOUT acquiring an extra FrontierView, so
+// ms's own lifetime governs the returned store with zero extra view releases
+// and zero allocations on uncommitted misses.
+func (ap *AccountPool) FrontierAccountStoreOverMomentumStore(ms *MomentumStore, addr types.Address) *AccountStore {
+	if ms == nil {
+		return nil
+	}
+	if ap == nil {
+		return ms.GetAccountStore(addr)
+	}
+	ap.mu.RLock()
+	mgr, ok := ap.managers[addr]
+	if !ok || len(mgr.entries) == 0 {
+		ap.mu.RUnlock()
+		return ms.GetAccountStore(addr)
+	}
+	entries := make([]uncommittedEntry, len(mgr.entries))
+	copy(entries, mgr.entries)
+	ap.mu.RUnlock()
+
+	baseAS := ms.GetAccountStore(addr)
+	committedHH, err := baseAS.Identifier()
+	if err != nil {
+		return baseAS
+	}
+
+	startIdx := 0
+	for startIdx < len(entries) && entries[startIdx].block.Height <= committedHH.Height {
+		startIdx++
+	}
+	if startIdx < len(entries) {
+		prevH, prevHeight, _, linkErr := blockLinkInfo(entries[startIdx].block)
+		if linkErr != nil || prevH != committedHH.Hash || prevHeight != committedHH.Height {
+			startIdx = len(entries)
+		}
+	}
+	if startIdx >= len(entries) {
+		return baseAS
+	}
+
+	pref := AccountStorePrefix(addr)
+	ov := storage.NewFlatOverlay(ms.KVReader(), nil, pref[:])
+	for i := startIdx; i < len(entries); i++ {
+		applyPatchToOverlay(ov, entries[i].storedPatch)
+	}
+	return NewAccountStoreReader(addr, &overlayKVReader{ov: ov}, nil, nil)
 }
 
 // GetAccountStore returns a read-only AccountStore positioned at exact state
@@ -2386,6 +2468,145 @@ func (ap *AccountPool) pruneStaleUncommittedDeferred(req *AcknowledgementRequire
 			mgr.entries = mgr.entries[:len(kept)]
 		}
 	}
+	if rearm {
+		ap.forceAddDirty.Store(true)
+	}
+	ap.mu.Unlock()
+	return batches, totalEvicted
+}
+
+// MarkPruneDirty schedules a full AccountPool stale-block prune on the next
+// momentum commit.
+func (ap *AccountPool) MarkPruneDirty() {
+	if ap != nil {
+		ap.forceAddDirty.Store(true)
+	}
+}
+
+// PruneAfterRollbackDeferred reconciles all uncommitted user and embedded
+// accounts against the post-rollback canonical MomentumStore ms (and optional
+// AcknowledgementRequirement req), evicting confirmed prefixes, chains whose
+// predecessor or FromBlockHash or MomentumAcknowledged was orphaned by the
+// rollback, and stale acknowledgements, without invoking listeners under locks.
+func (ap *AccountPool) PruneAfterRollbackDeferred(ms *MomentumStore, req *AcknowledgementRequirement) (evicted int, notify func()) {
+	batches, evicted := ap.pruneAfterRollbackDeferred(ms, req)
+	if len(batches) == 0 {
+		return evicted, func() {}
+	}
+	return evicted, func() { ap.notifyDeletionBatches(batches) }
+}
+
+func (ap *AccountPool) pruneAfterRollbackDeferred(ms *MomentumStore, req *AcknowledgementRequirement) ([]accountDeletionBatch, int) {
+	if ms == nil {
+		return nil, 0
+	}
+
+	var batches []accountDeletionBatch
+	totalEvicted := 0
+	rearm := false
+
+	ap.mu.Lock()
+	if len(ap.managers) == 0 {
+		ap.mu.Unlock()
+		return nil, 0
+	}
+
+	for addr, mgr := range ap.managers {
+		if mgr == nil || len(mgr.entries) == 0 {
+			continue
+		}
+
+		committedHH, err := ms.GetAccountStore(addr).Identifier()
+		if err != nil {
+			rearm = true
+			continue
+		}
+
+		var del []*nom.AccountBlock
+		_ = ap.pruneConfirmedPrefixLocked(addr, mgr, committedHH, &del)
+		if len(mgr.entries) == 0 {
+			ap.removeManagerLocked(addr, mgr)
+			if len(del) > 0 {
+				batches = append(batches, accountDeletionBatch{addr: addr, deleted: del})
+				totalEvicted += len(del)
+			}
+			continue
+		}
+
+		isEmb := types.IsEmbeddedAddress(addr)
+		cutIdx := -1
+		for i, e := range mgr.entries {
+			b := e.block
+			if b == nil {
+				cutIdx = i
+				break
+			}
+			if b.MomentumAcknowledged != types.ZeroHashHeight {
+				canon, cErr := ms.IsCanonical(b.MomentumAcknowledged)
+				if cErr != nil {
+					rearm = true
+					continue
+				}
+				if !canon {
+					cutIdx = i
+					break
+				}
+			}
+			if b.IsReceiveBlock() && b.FromBlockHash != types.ZeroHash {
+				confH, ok, fErr := ms.GetBlockConfirmationHeight(b.FromBlockHash)
+				if fErr != nil {
+					rearm = true
+					continue
+				}
+				if !ok || (b.MomentumAcknowledged.Height > 0 && confH > b.MomentumAcknowledged.Height) {
+					cutIdx = i
+					break
+				}
+				if b.BlockType == nom.BlockTypeContractReceive {
+					rcvd, rErr := ms.GetAccountStore(addr).IsReceived(b.FromBlockHash)
+					if rErr != nil {
+						rearm = true
+						continue
+					}
+					if rcvd {
+						cutIdx = i
+						break
+					}
+				}
+			}
+			if !isEmb && req != nil && req.Active() {
+				chkErr := req.Check(b)
+				if IsAcknowledgementRejection(chkErr) {
+					cutIdx = i
+					break
+				}
+				if chkErr != nil {
+					rearm = true
+				}
+			}
+		}
+
+		if cutIdx >= 0 {
+			for j := cutIdx; j < len(mgr.entries); j++ {
+				if mgr.entries[j].block != nil {
+					del = append(del, mgr.entries[j].block.Copy())
+				}
+			}
+			if cutIdx == 0 {
+				ap.removeManagerLocked(addr, mgr)
+			} else {
+				ap.addBlocksLocked(addr, -(len(mgr.entries) - cutIdx))
+				clear(mgr.entries[cutIdx:])
+				mgr.entries = mgr.entries[:cutIdx]
+			}
+		}
+
+		if len(del) > 0 {
+			batches = append(batches, accountDeletionBatch{addr: addr, deleted: del})
+			totalEvicted += len(del)
+		}
+	}
+
 	if rearm {
 		ap.forceAddDirty.Store(true)
 	}

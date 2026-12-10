@@ -1,22 +1,24 @@
 package rpc
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"slices"
+	"strings"
 
 	"github.com/0x3639/go-zenon-v1/internal/chain"
 	"github.com/0x3639/go-zenon-v1/internal/common"
 	"github.com/0x3639/go-zenon-v1/internal/types"
 	"github.com/0x3639/go-zenon-v1/internal/vm/abi_common"
 	"github.com/0x3639/go-zenon-v1/internal/vm/contracts/bridge"
+	"github.com/0x3639/go-zenon-v1/internal/vm/vmerr"
 )
 
-// Pre-LUP-194 reference implementations of the embedded.bridge list
-// handlers, copied verbatim (minus parameter decoding and store acquisition)
-// from internal/rpc/api_embedded_ext.go and the original
-// bridge.ListWrapTokenRequests at 124b4ce. They materialize and decode the
-// full history and then paginate; the LUP-194 parity tests compare the
-// bounded scans against them byte for byte. Do not "fix" them.
+// Full-materialization reference implementations of the embedded.bridge list
+// handlers (with go-zenon #93/#95 enrichment, filtering, and sort parity).
+// They materialize and decode the full history and then paginate; the LUP-194
+// parity tests compare the bounded scans against them byte for byte.
 
 // NewBridgeVmContextForTest returns the read-only VmContext the
 // embedded.bridge handlers build for ms.
@@ -55,12 +57,23 @@ func legacyListWrapTokenRequests(ctx abi_common.VmContext) ([]*bridge.WrapTokenR
 	return out, nil
 }
 
-func legacyListAllUnwrapRequests(vctx abi_common.VmContext) ([]rpcUnwrapTokenRequest, error) {
+func legacyListAllUnwrapRequests(vctx abi_common.VmContext, filter func(*bridge.UnwrapTokenRequest) bool) ([]rpcUnwrapTokenRequest, error) {
 	it, err := vctx.NewStorageIter([]byte{bridge.PrefixUnwrapRequest})
 	if err != nil {
 		return nil, err
 	}
 	defer it.Close()
+
+	var frontierH uint64
+	if f := vctx.FrontierMomentum(); f != nil {
+		frontierH = f.Height
+	}
+	tokCtx, err := resolveBridgeTokenContext(nil, vctx.GetMomentumStore(), vctx)
+	if err != nil {
+		return nil, err
+	}
+	tokCache := make(map[types.ZenonTokenStandard]*RPCToken, 4)
+	tokSeen := make(map[types.ZenonTokenStandard]bool, 4)
 
 	var all []rpcUnwrapTokenRequest
 	for it.First(); it.Valid(); it.Next() {
@@ -79,9 +92,25 @@ func legacyListAllUnwrapRequests(vctx abi_common.VmContext) ([]rpcUnwrapTokenReq
 			TransactionHash: txHash,
 			LogIndex:        logIdx,
 		}
-		if err := bridge.ABI().UnpackVariable(req, "unwrapRequest", val); err == nil {
-			all = append(all, toRPCUnwrapRequest(req))
+		if err := bridge.ABI().UnpackVariable(req, "unwrapRequest", val); err != nil {
+			return nil, err
 		}
+		if filter != nil && !filter(req) {
+			continue
+		}
+		pair, pErr := checkActiveBridgePair(vctx, req.NetworkClass, req.ChainId, req.TokenAddress)
+		if errors.Is(pErr, vmerr.ErrUnknownNetwork) || errors.Is(pErr, vmerr.ErrTokenNotFound) {
+			continue
+		}
+		if pErr != nil {
+			return nil, pErr
+		}
+		tok, tErr := lookupBridgeTokenCached(tokCtx, tokCache, tokSeen, req.TokenStandard)
+		if tErr != nil {
+			return nil, tErr
+		}
+		rem := countdownFrom(req.RegistrationMomentumHeight, pair.RedeemDelay, frontierH)
+		all = append(all, toRPCUnwrapRequest(req, tok, rem))
 	}
 	if err := it.Error(); err != nil {
 		return nil, err
@@ -111,91 +140,100 @@ func legacyListAllUnwrapRequests(vctx abi_common.VmContext) ([]rpcUnwrapTokenReq
 	return all, nil
 }
 
-// LegacyGetAllWrapTokenRequests is the pre-LUP-194 embedded.bridge.getAllWrapTokenRequests.
+// LegacyGetAllWrapTokenRequests is the full-materialization embedded.bridge.getAllWrapTokenRequests.
 func LegacyGetAllWrapTokenRequests(vctx abi_common.VmContext, pIdx, pSize uint32) (any, error) {
 	reqs, err := legacyListWrapTokenRequests(vctx)
 	if err != nil {
 		return nil, err
 	}
-	all := make([]rpcWrapTokenRequest, 0, len(reqs))
-	for _, r := range reqs {
-		all = append(all, toRPCWrapRequest(r))
+	all, err := enrichWrapRequests(nil, vctx.GetMomentumStore(), vctx, reqs)
+	if err != nil {
+		return nil, err
 	}
 	page, _ := paginateSlice(all, pIdx, pSize)
 	return rpcWrapTokenRequestList{Count: len(all), List: page}, nil
 }
 
-// LegacyGetAllWrapTokenRequestsByToAddress is the pre-LUP-194
+// LegacyGetAllWrapTokenRequestsByToAddress is the full-materialization
 // embedded.bridge.getAllWrapTokenRequestsByToAddress.
 func LegacyGetAllWrapTokenRequestsByToAddress(vctx abi_common.VmContext, toAddr string, pIdx, pSize uint32) (any, error) {
+	toAddr = strings.ToLower(toAddr)
 	reqs, err := legacyListWrapTokenRequests(vctx)
 	if err != nil {
 		return nil, err
 	}
-	var filtered []rpcWrapTokenRequest
+	var filtered []*bridge.WrapTokenRequest
 	for _, r := range reqs {
-		if r.ToAddress == toAddr {
-			filtered = append(filtered, toRPCWrapRequest(r))
+		if toAddr == "" || r.ToAddress == toAddr {
+			filtered = append(filtered, r)
 		}
 	}
-	page, _ := paginateSlice(filtered, pIdx, pSize)
-	return rpcWrapTokenRequestList{Count: len(filtered), List: page}, nil
+	all, err := enrichWrapRequests(nil, vctx.GetMomentumStore(), vctx, filtered)
+	if err != nil {
+		return nil, err
+	}
+	page, _ := paginateSlice(all, pIdx, pSize)
+	return rpcWrapTokenRequestList{Count: len(all), List: page}, nil
 }
 
 // LegacyGetAllWrapTokenRequestsByToAddressNetworkClassAndChainId is the
-// pre-LUP-194 embedded.bridge.getAllWrapTokenRequestsByToAddressNetworkClassAndChainId.
+// full-materialization embedded.bridge.getAllWrapTokenRequestsByToAddressNetworkClassAndChainId.
 func LegacyGetAllWrapTokenRequestsByToAddressNetworkClassAndChainId(vctx abi_common.VmContext, toAddr string, netClass, chainID, pIdx, pSize uint32) (any, error) {
+	toAddr = strings.ToLower(toAddr)
 	reqs, err := legacyListWrapTokenRequests(vctx)
 	if err != nil {
 		return nil, err
 	}
-	var filtered []rpcWrapTokenRequest
+	var filtered []*bridge.WrapTokenRequest
 	for _, r := range reqs {
-		if r.ToAddress == toAddr && r.NetworkClass == netClass && r.ChainId == chainID {
-			filtered = append(filtered, toRPCWrapRequest(r))
+		if r.NetworkClass == netClass && r.ChainId == chainID && (toAddr == "" || r.ToAddress == toAddr) {
+			filtered = append(filtered, r)
 		}
 	}
-	page, _ := paginateSlice(filtered, pIdx, pSize)
-	return rpcWrapTokenRequestList{Count: len(filtered), List: page}, nil
+	all, err := enrichWrapRequests(nil, vctx.GetMomentumStore(), vctx, filtered)
+	if err != nil {
+		return nil, err
+	}
+	page, _ := paginateSlice(all, pIdx, pSize)
+	return rpcWrapTokenRequestList{Count: len(all), List: page}, nil
 }
 
-// LegacyGetAllUnsignedWrapTokenRequests is the pre-LUP-194
+// LegacyGetAllUnsignedWrapTokenRequests is the full-materialization
 // embedded.bridge.getAllUnsignedWrapTokenRequests.
 func LegacyGetAllUnsignedWrapTokenRequests(vctx abi_common.VmContext, pIdx, pSize uint32) (any, error) {
 	reqs, err := legacyListWrapTokenRequests(vctx)
 	if err != nil {
 		return nil, err
 	}
-	var unsigned []rpcWrapTokenRequest
+	var unsigned []*bridge.WrapTokenRequest
 	for _, r := range reqs {
 		if r.Signature == "" {
-			unsigned = append(unsigned, toRPCWrapRequest(r))
+			unsigned = append(unsigned, r)
 		}
 	}
-	// Mandatory spec/08 §3.2 order: OLDEST-FIRST (ascending CreationMomentumHeight)!
-	slices.SortFunc(unsigned, func(a, b rpcWrapTokenRequest) int {
+	// go-zenon selectUnsignedWrapRequests backwards storage walk:
+	// ascending CreationMomentumHeight, descending ID tie-break!
+	slices.SortFunc(unsigned, func(a, b *bridge.WrapTokenRequest) int {
 		if a.CreationMomentumHeight < b.CreationMomentumHeight {
 			return -1
 		}
 		if a.CreationMomentumHeight > b.CreationMomentumHeight {
 			return 1
 		}
-		if a.ID < b.ID {
-			return -1
-		}
-		if a.ID > b.ID {
-			return 1
-		}
-		return 0
+		return bytes.Compare(b.Id[:], a.Id[:])
 	})
-	page, _ := paginateSlice(unsigned, pIdx, pSize)
-	return rpcWrapTokenRequestList{Count: len(unsigned), List: page}, nil
+	all, err := enrichWrapRequests(nil, vctx.GetMomentumStore(), vctx, unsigned)
+	if err != nil {
+		return nil, err
+	}
+	page, _ := paginateSlice(all, pIdx, pSize)
+	return rpcWrapTokenRequestList{Count: len(all), List: page}, nil
 }
 
-// LegacyGetAllUnwrapTokenRequests is the pre-LUP-194
+// LegacyGetAllUnwrapTokenRequests is the full-materialization
 // embedded.bridge.getAllUnwrapTokenRequests.
 func LegacyGetAllUnwrapTokenRequests(vctx abi_common.VmContext, pIdx, pSize uint32) (any, error) {
-	all, err := legacyListAllUnwrapRequests(vctx)
+	all, err := legacyListAllUnwrapRequests(vctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -203,27 +241,19 @@ func LegacyGetAllUnwrapTokenRequests(vctx abi_common.VmContext, pIdx, pSize uint
 	return rpcUnwrapTokenRequestList{Count: len(all), List: page}, nil
 }
 
-// LegacyGetAllUnwrapTokenRequestsByToAddress is the pre-LUP-194
+// LegacyGetAllUnwrapTokenRequestsByToAddress is the full-materialization
 // embedded.bridge.getAllUnwrapTokenRequestsByToAddress.
 func LegacyGetAllUnwrapTokenRequestsByToAddress(vctx abi_common.VmContext, toAddrStr string, pIdx, pSize uint32) (any, error) {
-	if toAddrStr == "" {
-		return rpcUnwrapTokenRequestList{Count: 0, List: []rpcUnwrapTokenRequest{}}, nil
+	var filter func(*bridge.UnwrapTokenRequest) bool
+	if toAddrStr != "" {
+		filter = func(r *bridge.UnwrapTokenRequest) bool {
+			return r.ToAddress.String() == toAddrStr
+		}
 	}
-	toAddr, parseErr := types.ParseAddress(toAddrStr)
-	if parseErr != nil {
-		return rpcUnwrapTokenRequestList{Count: 0, List: []rpcUnwrapTokenRequest{}}, nil
-	}
-	all, err := legacyListAllUnwrapRequests(vctx)
+	all, err := legacyListAllUnwrapRequests(vctx, filter)
 	if err != nil {
 		return nil, err
 	}
-	target := toAddr.String()
-	var filtered []rpcUnwrapTokenRequest
-	for _, r := range all {
-		if r.ToAddress == target {
-			filtered = append(filtered, r)
-		}
-	}
-	page, _ := paginateSlice(filtered, pIdx, pSize)
-	return rpcUnwrapTokenRequestList{Count: len(filtered), List: page}, nil
+	page, _ := paginateSlice(all, pIdx, pSize)
+	return rpcUnwrapTokenRequestList{Count: len(all), List: page}, nil
 }

@@ -125,7 +125,7 @@ func collectUncommittedAbove(ap *chain.AccountPool, addr types.Address, confirme
 	if ap == nil {
 		return nil
 	}
-	raw := ap.GetUncommittedAccountBlocksByAddress(addr)
+	raw := ap.GetUncommittedAccountBlocksExpanded(addr)
 	if len(raw) == 0 {
 		return nil
 	}
@@ -509,7 +509,7 @@ func publishRawTransactionAttempt(ctx context.Context, b *Backend, blk *nom.Acco
 			expectedChainID = frontier.ChainIdentifier
 		}
 		if blk.TokenStandard != types.ZeroTokenStandard {
-			vctx, vErr := newRPCVmContext(ms, types.TokenContract, b.params(), b.Consensus)
+			vctx, vErr := b.contractVmContext(ms, types.TokenContract)
 			var known bool
 			if vErr == nil {
 				if ti, tErr := token.GetTokenInfo(vctx, blk.TokenStandard); tErr == nil && ti != nil {
@@ -571,6 +571,9 @@ func publishRawTransactionAttempt(ctx context.Context, b *Backend, blk *nom.Acco
 			submitCtx = b.AccountPool.ContextWithAdmission(ctx, admit)
 		}
 		if err := b.SubmitTx(submitCtx, blk); err != nil {
+			if errors.Is(err, chain.ErrBlockAlreadyInPool) {
+				return nil
+			}
 			return formatPublishTxError(b, blk, err)
 		}
 		return nil
@@ -603,6 +606,9 @@ func publishRawTransactionAttempt(ctx context.Context, b *Backend, blk *nom.Acco
 		pF, pW = pow.ActivePrices(frontier.Version, frontier.NextFusionPrice, frontier.NextWorkPrice)
 	}
 	if err := admit(tx, isDP, pF, pW); err != nil {
+		if errors.Is(err, chain.ErrBlockAlreadyInPool) {
+			return nil
+		}
 		return formatPublishTxError(b, blk, err)
 	}
 	return nil
@@ -665,7 +671,7 @@ func registerLedgerAPI(d *Dispatcher, b *Backend, subs *SubscriptionManager, opt
 
 		var all []*nom.AccountBlock
 		if b.AccountPool != nil {
-			all = b.AccountPool.GetUncommittedAccountBlocksByAddress(addr)
+			all = b.AccountPool.GetUncommittedAccountBlocksExpanded(addr)
 		}
 		paged, _ := paginateSlice(all, pageIndex, pageSize)
 		fmtCache := newAccountBlockFormatCache(ms, b.params())
@@ -944,7 +950,7 @@ func registerLedgerAPI(d *Dispatcher, b *Backend, subs *SubscriptionManager, opt
 		if err != nil {
 			return nil, err
 		}
-		tokCtx, err := newRPCVmContext(ms, types.TokenContract, b.params(), b.Consensus)
+		tokCtx, err := b.contractVmContext(ms, types.TokenContract)
 		if err != nil {
 			return nil, err
 		}
@@ -953,12 +959,12 @@ func registerLedgerAPI(d *Dispatcher, b *Backend, subs *SubscriptionManager, opt
 			if zts == types.ZeroTokenStandard {
 				continue
 			}
-			var rpcTok *RPCToken
-			if ti, tErr := token.GetTokenInfo(tokCtx, zts); tErr == nil && ti != nil {
-				rpcTok = toRPCToken(ti)
+			ti, tErr := token.GetTokenInfo(tokCtx, zts)
+			if tErr != nil || ti == nil {
+				continue
 			}
 			infoMap[zts.String()] = &RPCBalanceInfoEntry{
-				Token:   rpcTok,
+				Token:   toRPCToken(ti),
 				Balance: AmountJSON(bal),
 			}
 		}

@@ -72,7 +72,7 @@ func extractPeerIP(remoteAddr string) string {
 		parts := strings.Split(remoteAddr, "/")
 		for i := 1; i+1 < len(parts); i++ {
 			switch parts[i] {
-			case "ip4", "ip6", "dns", "dns4", "dns6":
+			case "ip4", "ip6", "dns", "dns4", "dns6", "dnsaddr":
 				return parts[i+1]
 			}
 		}

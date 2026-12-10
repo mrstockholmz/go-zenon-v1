@@ -233,7 +233,7 @@ func (kf *KeyFile) Decrypt(password string) (*KeyStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ks.BaseAddress != kf.BaseAddress {
+	if kf.BaseAddress != types.ZeroAddress && ks.BaseAddress != kf.BaseAddress {
 		ks.Zeroize()
 		return nil, ErrKeyFileAddressMismatch
 	}

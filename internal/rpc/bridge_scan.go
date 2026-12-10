@@ -8,9 +8,11 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/0x3639/go-zenon-v1/internal/chain"
 	"github.com/0x3639/go-zenon-v1/internal/types"
 	"github.com/0x3639/go-zenon-v1/internal/vm/abi_common"
 	"github.com/0x3639/go-zenon-v1/internal/vm/contracts/bridge"
+	"github.com/0x3639/go-zenon-v1/internal/vm/vmerr"
 )
 
 // Bounded, cancellable embedded.bridge list scans (LUP-194).
@@ -300,13 +302,15 @@ func selectSortedPage[T any](
 // requests is retained.
 func scanWrapRequestPage(
 	ctx context.Context,
+	b *Backend,
+	ms *chain.MomentumStore,
 	vctx abi_common.VmContext,
 	candidate func([]byte) bool,
 	match func(*bridge.WrapTokenRequest) bool,
 	pageIndex, pageSize uint32,
 ) ([]rpcWrapTokenRequest, int, error) {
 	window := newPageWindow(pageIndex, pageSize)
-	page := []rpcWrapTokenRequest{}
+	var rawPage []*bridge.WrapTokenRequest
 	count := 0
 	err := bridge.ScanWrapTokenRequests(ctx, vctx, func(id types.Hash, value []byte) error {
 		if candidate != nil && !candidate(value) {
@@ -325,7 +329,7 @@ func scanWrapRequestPage(
 			return nil
 		}
 		if onPage {
-			page = append(page, toRPCWrapRequest(req))
+			rawPage = append(rawPage, req)
 		}
 		count++
 		return nil
@@ -333,6 +337,10 @@ func scanWrapRequestPage(
 	if err == nil {
 		err = listCtxErr(ctx)
 	}
+	if err != nil {
+		return nil, 0, err
+	}
+	page, err := enrichWrapRequests(b, ms, vctx, rawPage)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -347,27 +355,22 @@ type unsignedWrapEntry struct {
 }
 
 // compareUnsignedWrapEntries is the embedded.bridge.getAllUnsignedWrapTokenRequests
-// response order (spec/08 §3.2, OLDEST-FIRST): ascending CreationMomentumHeight,
-// then ascending id. Comparing the raw id bytes equals comparing their
-// fixed-width lowercase hex strings. The storage position breaks the
-// remaining (corrupt-state only) ties so the order is total.
+// response order (go-zenon selectUnsignedWrapRequests backwards over storage keys):
+// ascending CreationMomentumHeight, then descending id (since storage keys are
+// [0x01]||(MaxInt64-h)||id ascending and go-zenon walks them backwards!).
 func compareUnsignedWrapEntries(a, b unsignedWrapEntry) int {
 	if c := cmp.Compare(a.req.CreationMomentumHeight, b.req.CreationMomentumHeight); c != 0 {
 		return c
 	}
-	if c := bytes.Compare(a.req.Id[:], b.req.Id[:]); c != 0 {
+	if c := bytes.Compare(b.req.Id[:], a.req.Id[:]); c != 0 {
 		return c
 	}
-	return cmp.Compare(a.seq, b.seq)
+	return cmp.Compare(b.seq, a.seq)
 }
 
 // scanUnsignedWrapRequestPage returns page pageIndex of size pageSize of the
-// wrap requests with an empty signature, oldest first, plus their count. The
-// signature is only known after decoding, so every request is decoded (and
-// any request failing to decode fails the scan, as before), but at most
-// max(bridgeListWindowCap(), pageSize) are retained at once (see
-// selectSortedPage).
-func scanUnsignedWrapRequestPage(ctx context.Context, vctx abi_common.VmContext, pageIndex, pageSize uint32) ([]rpcWrapTokenRequest, int, error) {
+// wrap requests with an empty signature, oldest first, plus their count.
+func scanUnsignedWrapRequestPage(ctx context.Context, b *Backend, ms *chain.MomentumStore, vctx abi_common.VmContext, pageIndex, pageSize uint32) ([]rpcWrapTokenRequest, int, error) {
 	scan := func(yield func(unsignedWrapEntry)) error {
 		seq := 0
 		return bridge.ScanWrapTokenRequests(ctx, vctx, func(id types.Hash, value []byte) error {
@@ -387,26 +390,34 @@ func scanUnsignedWrapRequestPage(ctx context.Context, vctx abi_common.VmContext,
 	if err != nil {
 		return nil, 0, err
 	}
-	page := make([]rpcWrapTokenRequest, 0, len(entries))
-	for _, e := range entries {
-		page = append(page, toRPCWrapRequest(e.req))
+	rawPage := make([]*bridge.WrapTokenRequest, len(entries))
+	for i, e := range entries {
+		rawPage[i] = e.req
+	}
+	page, err := enrichWrapRequests(b, ms, vctx, rawPage)
+	if err != nil {
+		return nil, 0, err
 	}
 	return page, count, nil
 }
 
-// unwrapListEntry is a decoded unwrap request and its position in storage
-// key order.
+type unwrapPairCacheKey struct {
+	networkClass uint32
+	chainID      uint32
+	tokenAddress string
+}
+
+// unwrapListEntry is a decoded unwrap request paired with its active token pair
+// and its position in storage key order.
 type unwrapListEntry struct {
-	req *bridge.UnwrapTokenRequest
-	seq int
+	req  *bridge.UnwrapTokenRequest
+	pair *bridge.TokenPair
+	seq  int
 }
 
 // compareUnwrapListEntries is the embedded.bridge.getAllUnwrapTokenRequests*
 // response order: descending RegistrationMomentumHeight, then ascending
-// transaction hash, then ascending log index. Comparing the raw hash bytes
-// equals comparing their fixed-width lowercase hex strings. The storage
-// position breaks the remaining (corrupt-state only) ties so the order is
-// total.
+// transaction hash, then ascending log index.
 func compareUnwrapListEntries(a, b unwrapListEntry) int {
 	if c := cmp.Compare(b.req.RegistrationMomentumHeight, a.req.RegistrationMomentumHeight); c != 0 {
 		return c
@@ -421,20 +432,21 @@ func compareUnwrapListEntries(a, b unwrapListEntry) int {
 }
 
 // scanUnwrapRequestPage returns page pageIndex of size pageSize of the unwrap
-// requests match accepts (every request for a nil match), newest
-// registration first, plus how many match accepts. Entries that fail to
-// decode are skipped and not counted. Ordering by registration height needs
-// every matching request decoded, but at most
-// max(bridgeListWindowCap(), pageSize) are retained at once (see
-// selectSortedPage); entries a non-nil candidate rejects are skipped
-// undecoded, and candidate must pass every value whose request match accepts.
+// requests match accepts whose network and token pair still exist (#95), newest
+// registration first, plus how many active matching requests exist. Corrupt
+// entries propagate an error (matching go-zenon).
 func scanUnwrapRequestPage(
 	ctx context.Context,
+	b *Backend,
+	ms *chain.MomentumStore,
 	vctx abi_common.VmContext,
 	candidate func([]byte) bool,
 	match func(*bridge.UnwrapTokenRequest) bool,
 	pageIndex, pageSize uint32,
 ) ([]rpcUnwrapTokenRequest, int, error) {
+	pairs := make(map[unwrapPairCacheKey]*bridge.TokenPair)
+	seenPairs := make(map[unwrapPairCacheKey]bool)
+
 	scan := func(yield func(unwrapListEntry)) error {
 		seq := 0
 		return bridge.ScanUnwrapTokenRequests(ctx, vctx, func(txHash types.Hash, logIndex uint32, value []byte) error {
@@ -445,12 +457,33 @@ func scanUnwrapRequestPage(
 			}
 			req, err := decodeUnwrapForList(txHash, logIndex, value)
 			if err != nil {
-				return nil
+				return err
 			}
 			if match != nil && !match(req) {
 				return nil
 			}
-			yield(unwrapListEntry{req: req, seq: pos})
+			pk := unwrapPairCacheKey{
+				networkClass: req.NetworkClass,
+				chainID:      req.ChainId,
+				tokenAddress: req.TokenAddress,
+			}
+			pair := pairs[pk]
+			if !seenPairs[pk] {
+				p, pErr := checkActiveBridgePair(vctx, req.NetworkClass, req.ChainId, req.TokenAddress)
+				if errors.Is(pErr, vmerr.ErrUnknownNetwork) || errors.Is(pErr, vmerr.ErrTokenNotFound) {
+					p, pErr = nil, nil
+				}
+				if pErr != nil {
+					return pErr
+				}
+				seenPairs[pk] = true
+				pairs[pk] = p
+				pair = p
+			}
+			if pair == nil {
+				return nil
+			}
+			yield(unwrapListEntry{req: req, pair: pair, seq: pos})
 			return nil
 		})
 	}
@@ -458,9 +491,27 @@ func scanUnwrapRequestPage(
 	if err != nil {
 		return nil, 0, err
 	}
+	if len(entries) == 0 {
+		return []rpcUnwrapTokenRequest{}, count, nil
+	}
+	var frontierH uint64
+	if f := vctx.FrontierMomentum(); f != nil {
+		frontierH = f.Height
+	}
+	tokCtx, err := resolveBridgeTokenContext(b, ms, vctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	tokCache := make(map[types.ZenonTokenStandard]*RPCToken, 4)
+	tokSeen := make(map[types.ZenonTokenStandard]bool, 4)
 	page := make([]rpcUnwrapTokenRequest, 0, len(entries))
 	for _, e := range entries {
-		page = append(page, toRPCUnwrapRequest(e.req))
+		tok, err := lookupBridgeTokenCached(tokCtx, tokCache, tokSeen, e.req.TokenStandard)
+		if err != nil {
+			return nil, 0, err
+		}
+		rem := countdownFrom(e.req.RegistrationMomentumHeight, e.pair.RedeemDelay, frontierH)
+		page = append(page, toRPCUnwrapRequest(e.req, tok, rem))
 	}
 	return page, count, nil
 }

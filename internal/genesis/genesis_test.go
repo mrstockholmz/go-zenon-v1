@@ -844,6 +844,7 @@ func TestMarshalGenesisJSONRoundTripAndAlphanetCompatibility(t *testing.T) {
 				{"Owner":"` + tokAddr + `","TokenName":"ZNN","TokenSymbol":"ZNN","TokenDomain":"zenon.network","TotalSupply":"500","MaxSupply":"1000","Decimals":8,"IsMintable":true,"IsBurnable":true,"IsUtility":true,"TokenStandard":"` + znn + `"}
 			]
 		},
+		"PlasmaConfig": {},
 		"SwapConfig": {
 			"Entries": {
 				"` + dupSwapLo + `": {"Znn": "111", "Qsr": "222"},

@@ -1673,7 +1673,7 @@ func TestWebSocketRFC6455SubscriptionsCapsFrameCapPerIPAndGracefulShutdown(t *te
 	subReqs := []string{
 		`{"jsonrpc":"2.0","id":101,"method":"ledger.subscribe","params":["momentums"]}`,
 		`{"jsonrpc":"2.0","id":102,"method":"ledger.subscribe","params":["allAccountBlocks"]}`,
-		fmt.Sprintf(`{"jsonrpc":"2.0","id":103,"method":"ledger.subscribe","params":["accountBlocksByAddress",%q]}`, bob.addr.String()),
+		fmt.Sprintf(`{"jsonrpc":"2.0","id":103,"method":"ledger.subscribe","params":["accountBlocksByAddress",%q]}`, alice.addr.String()),
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":104,"method":"ledger.subscribe","params":["unreceivedAccountBlocksByAddress",%q]}`, bob.addr.String()),
 	}
 	subIDs := make([]string, len(subReqs))
@@ -1690,7 +1690,7 @@ func TestWebSocketRFC6455SubscriptionsCapsFrameCapPerIPAndGracefulShutdown(t *te
 			Error  *rpc.RPCError `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &envResp)
-		if envResp.Error != nil || !strings.HasPrefix(envResp.Result, "0x") || len(envResp.Result) != 34 {
+		if envResp.Error != nil || !strings.HasPrefix(envResp.Result, "0x") || len(envResp.Result) < 3 || len(envResp.Result) > 34 {
 			t.Fatalf("subscribe %d unexpected response: %s", i, raw)
 		}
 		subIDs[i] = envResp.Result
@@ -1991,18 +1991,14 @@ func TestPlasmaDeltaAfterLifetimeConfirmedChainPlasmaAndHighPriceOverflowSafe(t 
 		t.Fatalf("commit v2 high-price momentum: %v", err)
 	}
 
-	res, rpcErr = callRPC(t, d, "embedded.plasma.getRequiredPoWForAccountBlock", []any{map[string]any{
+	_, rpcErr = callRPC(t, d, "embedded.plasma.getRequiredPoWForAccountBlock", []any{map[string]any{
 		"address":   alice.addr.String(),
 		"blockType": nom.BlockTypeUserSend,
 		"toAddress": bob.addr.String(),
 		"data":      "",
 	}})
-	if rpcErr != nil {
-		t.Fatalf("getRequiredPoWForAccountBlock(extreme pF/pW): %v", rpcErr)
-	}
-	_ = json.Unmarshal(res, &powResp)
-	if powResp.RequiredFusedPlasma != math.MaxUint64 || powResp.RequiredDifficulty != math.MaxUint64 {
-		t.Fatalf("extreme pF/pW MUST saturate cleanly at MaxUint64 without wraparound, got %+v", powResp)
+	if rpcErr == nil || rpcErr.Code != rpc.ErrCodeDefault || rpcErr.Message != "forbidden parameter" {
+		t.Fatalf("extreme pF/pW MUST return ErrForbiddenParam (-32000) matching go-zenon, got %+v", rpcErr)
 	}
 }
 
@@ -2131,18 +2127,18 @@ func TestWebSocketConfirmedUnreceivedAndContractSendDescendants(t *testing.T) {
 	}
 
 	// 2. Commit send1 in Momentum 2:
-	//    NOW fires allAccountBlocks, accountBlocksByAddress(alice & bob), AND
+	//    Fires allAccountBlocks, accountBlocksByAddress(alice), AND
 	//    unreceivedAccountBlocksByAddress(bob) cleanly on confirmation!
 	m2 := env.commitMomentumWithBlocks(t, []*nom.AccountBlock{send1}, 10)
 	gotConfirmed := make(map[string]rpc.SubAccountBlockEvent)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 3; i++ {
 		pe, err := readPush(2 * time.Second)
 		if err != nil {
-			t.Fatalf("expected 4 confirmed notifications for send1, failed at %d: %v", i, err)
+			t.Fatalf("expected 3 confirmed notifications for send1, failed at %d: %v", i, err)
 		}
 		gotConfirmed[pe.sub] = pe.ev
 	}
-	for _, sid := range []string{subAll, subAliceAddr, subBobAddr, subBobUnrecv} {
+	for _, sid := range []string{subAll, subAliceAddr, subBobUnrecv} {
 		if gotConfirmed[sid].Hash != send1.Hash.String() {
 			t.Fatalf("missing confirmed push on %s: %+v", sid, gotConfirmed[sid])
 		}
@@ -2168,14 +2164,14 @@ func TestWebSocketConfirmedUnreceivedAndContractSendDescendants(t *testing.T) {
 	m3 := env.commitMomentumWithBlocks(t, []*nom.AccountBlock{syncedSend}, 10)
 
 	gotSynced := make(map[string]rpc.SubAccountBlockEvent)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 3; i++ {
 		pe, err := readPush(2 * time.Second)
 		if err != nil {
-			t.Fatalf("expected 4 notifications for syncedSend, failed at %d: %v", i, err)
+			t.Fatalf("expected 3 notifications for syncedSend, failed at %d: %v", i, err)
 		}
 		gotSynced[pe.sub] = pe.ev
 	}
-	for _, sid := range []string{subAll, subBobAddr, subAliceAddr, subAliceUnrecv} {
+	for _, sid := range []string{subAll, subBobAddr, subAliceUnrecv} {
 		if gotSynced[sid].Hash != syncedSend.Hash.String() {
 			t.Fatalf("syncedSend missing push on %s: %+v", sid, gotSynced[sid])
 		}
@@ -2221,10 +2217,10 @@ func TestWebSocketConfirmedUnreceivedAndContractSendDescendants(t *testing.T) {
 	})
 
 	gotDesc := make(map[string][]rpc.SubAccountBlockEvent)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		pb, err := readPushBatch(2 * time.Second)
 		if err != nil {
-			t.Fatalf("expected 3 batched descendant notifications, failed at %d: %v", i, err)
+			t.Fatalf("expected 2 batched descendant notifications, failed at %d: %v", i, err)
 		}
 		gotDesc[pb.sub] = pb.events
 	}
@@ -2232,14 +2228,12 @@ func TestWebSocketConfirmedUnreceivedAndContractSendDescendants(t *testing.T) {
 	if len(gotDesc[subAll]) != 2 || gotDesc[subAll][0].Hash != contractRecv.Hash.String() || gotDesc[subAll][1].Hash != contractSend.Hash.String() {
 		t.Fatalf("allAccountBlocks batched events mismatch: %+v", gotDesc[subAll])
 	}
-	for _, sid := range []string{subAliceAddr, subAliceUnrecv} {
-		evs := gotDesc[sid]
-		if len(evs) != 1 || evs[0].Hash != contractSend.Hash.String() ||
-			evs[0].BlockType != nom.BlockTypeContractSend ||
-			evs[0].Address != types.StakeContract.String() ||
-			evs[0].ToAddress != alice.addr.String() {
-			t.Fatalf("ContractSend descendant mismatch on %s: %+v", sid, evs)
-		}
+	evs := gotDesc[subAliceUnrecv]
+	if len(evs) != 1 || evs[0].Hash != contractSend.Hash.String() ||
+		evs[0].BlockType != nom.BlockTypeContractSend ||
+		evs[0].Address != types.StakeContract.String() ||
+		evs[0].ToAddress != alice.addr.String() {
+		t.Fatalf("ContractSend descendant mismatch on %s: %+v", subAliceUnrecv, evs)
 	}
 	if pe, err := readPush(60 * time.Millisecond); err == nil {
 		t.Fatalf("unexpected extra notification after ContractSend descendant: %+v", pe)

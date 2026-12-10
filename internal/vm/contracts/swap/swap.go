@@ -145,16 +145,6 @@ func SaveSwapEntry(ctx abi_common.VmContext, entry *SwapEntry) error {
 //     and require exact byte equality with pubKeyBytes (vmerr.ErrInvalidSignature).
 //  5. Return keyIdHash = SHA256(RIPEMD160(SHA256(CompressPubkey33(pubKeyBytes)))).
 func CheckSwapSignature(swapCode uint8, sender types.Address, pubKeyStr, sigStr string) (types.Hash, error) {
-	var msgPrefix string
-	switch swapCode {
-	case SwapCodeRetrieveAssets:
-		msgPrefix = swapRetrieveAssetsMsgPref
-	case SwapCodeRetrieveLegacyPillar:
-		msgPrefix = swapRetrieveLegacyMsgPref
-	default:
-		return types.ZeroHash, vmerr.ErrInvalidSwapCode
-	}
-
 	pubKeyBytes, err := base64.StdEncoding.DecodeString(pubKeyStr)
 	if err != nil || len(pubKeyBytes) != 65 {
 		return types.ZeroHash, vmerr.ErrInvalidB64Decode
@@ -166,6 +156,17 @@ func CheckSwapSignature(swapCode uint8, sender types.Address, pubKeyStr, sigStr 
 	if len(sigBytes) != 65 {
 		return types.ZeroHash, vmerr.ErrInvalidSignature
 	}
+
+	var msgPrefix string
+	switch swapCode {
+	case SwapCodeRetrieveAssets:
+		msgPrefix = swapRetrieveAssetsMsgPref
+	case SwapCodeRetrieveLegacyPillar:
+		msgPrefix = swapRetrieveLegacyMsgPref
+	default:
+		return types.ZeroHash, vmerr.ErrInvalidSwapCode
+	}
+
 	if sigBytes[0] < swapSigRecoveryHeaderStart || sigBytes[0] > swapSigRecoveryHeaderEnd {
 		return types.ZeroHash, vmerr.ErrInvalidSignature
 	}

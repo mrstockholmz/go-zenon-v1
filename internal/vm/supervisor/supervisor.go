@@ -395,9 +395,10 @@ func (s *Supervisor) VerifyAndApplyContractReceive(
 	defer vmCtx.Release()
 
 	var generated *chain.AccountBlockTransaction
+	var rbCause error
 	execErr := runSafe(func() error {
 		var fErr error
-		generated, _, fErr = s.vm.GenerateEmbeddedReceive(vmCtx, external.FromBlockHash, external.MomentumAcknowledged)
+		generated, rbCause, fErr = s.vm.GenerateEmbeddedReceive(vmCtx, external.FromBlockHash, external.MomentumAcknowledged)
 		return fErr
 	})
 	if execErr != nil {
@@ -410,12 +411,18 @@ func (s *Supervisor) VerifyAndApplyContractReceive(
 	}
 
 	if external.ChangesHash != generated.Block.ChangesHash {
+		if rbCause != nil {
+			return nil, vmerr.NewAutoReceiveFailedGenerationMismatchError(vmerr.ErrAutoReceiveChangesHashMismatch, rbCause)
+		}
 		return nil, vmerr.NewAutoReceiveMismatchError(
 			vmerr.ErrAutoReceiveChangesHashMismatch,
 			fmt.Sprintf("external=%s generated=%s", external.ChangesHash, generated.Block.ChangesHash),
 		)
 	}
 	if external.Hash != generated.Block.Hash {
+		if rbCause != nil {
+			return nil, vmerr.NewAutoReceiveFailedGenerationMismatchError(vmerr.ErrAutoReceiveHashMismatch, rbCause)
+		}
 		return nil, vmerr.NewAutoReceiveMismatchError(
 			vmerr.ErrAutoReceiveHashMismatch,
 			fmt.Sprintf("external=%s generated=%s", external.Hash, generated.Block.Hash),

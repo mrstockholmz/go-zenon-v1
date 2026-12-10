@@ -152,25 +152,85 @@ func TestFrontierRewardByPageCancellation(t *testing.T) {
 		k := abi_common.RewardDepositHistoryKey(addr, epoch)
 		p.Put(contractStorageKey(contract, k[:]), raw)
 	}
+	leRaw, err := abi_common.CommonABI().PackVariable("lastEpochUpdate", int64(records-1))
+	if err != nil {
+		t.Fatalf("pack lastEpochUpdate: %v", err)
+	}
+	leKey := abi_common.LastEpochUpdateKey()
 	for _, c := range contracts {
+		p.Put(contractStorageKey(c.addr, leKey[:]), leRaw)
 		for e := uint64(0); e < records; e++ {
 			put(c.addr, holder, e)
 		}
-		put(c.addr, other, 0) // another address: outside the scan
+		put(c.addr, other, 0) // another address: outside the point lookups
 	}
 	env := newRPCTestEnv(t, nil, p)
 	defer env.close()
-	probe := newStorageProbe(t, &env.backend, true)
+	// #92: getFrontierRewardByPage uses exact-key point lookups (no iterator).
+	probe := newStorageProbe(t, &env.backend, false)
 	d := rpc.NewServer(rpc.DefaultConfig(), env.backend).Dispatcher()
 
 	for _, c := range contracts {
 		t.Run(c.ns, func(t *testing.T) {
-			runScanCancelCase(t, d, probe, scanCancelCase{
-				method:    "embedded." + c.ns + ".getFrontierRewardByPage",
-				params:    []any{holder.String(), 0, 10},
-				emptyPage: []any{holder.String(), 0, 0},
-				records:   records,
+			method := "embedded." + c.ns + ".getFrontierRewardByPage"
+			params := []any{holder.String(), 0, 10}
+			emptyPage := []any{holder.String(), 0, 0}
+
+			// Live call: 1 view, 0 iterators, 11 reads (lastEpochUpdate + 10 epochs).
+			raw, rpcErr := callMethodCtx(t, d, context.Background(), method, params...)
+			if rpcErr != nil {
+				t.Fatalf("live: %v", rpcErr)
+			}
+			var page struct {
+				Count int64 `json:"count"`
+			}
+			if err := json.Unmarshal(raw, &page); err != nil || page.Count != records {
+				t.Fatalf("live = %s, want count %d", raw, records)
+			}
+			if s := probe.take(); s.views != 1 || s.iters != 0 || len(s.reads) != 1+10 {
+				t.Fatalf("live: views %d, iterators %d, reads %d; want 1, 0, 11", s.views, s.iters, len(s.reads))
+			}
+
+			// Pre-canceled / expired: 0 views, 0 reads.
+			canceled, cancel := context.WithCancel(context.Background())
+			cancel()
+			expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			defer cancelExpired()
+			for _, pre := range []struct {
+				label  string
+				ctx    context.Context
+				params []any
+				want   error
+			}{
+				{"canceled", canceled, params, context.Canceled},
+				{"canceled, empty page", canceled, emptyPage, context.Canceled},
+				{"deadline passed", expired, params, context.DeadlineExceeded},
+			} {
+				raw, rpcErr := callMethodCtx(t, d, pre.ctx, method, pre.params...)
+				if rpcErr == nil || rpcErr.Code != rpc.ErrCodeDefault || rpcErr.Message != pre.want.Error() {
+					t.Fatalf("%s = (%s, %v), want -32000 %q", pre.label, raw, rpcErr, pre.want)
+				}
+				if s := probe.take(); s.views != 0 || s.iters != 0 || s.steps != 0 || len(s.reads) != 0 {
+					t.Fatalf("%s touched storage: %+v", pre.label, s)
+				}
+			}
+
+			// Mid-page cancellation during the 4th read (marker + 3 epochs).
+			ctx, cancelMid := context.WithCancel(context.Background())
+			defer cancelMid()
+			probe.setOnRead(func(n int) {
+				if n == 4 {
+					cancelMid()
+				}
 			})
+			defer probe.setOnRead(nil)
+			raw, rpcErr = callMethodCtx(t, d, ctx, method, params...)
+			if rpcErr == nil || rpcErr.Message != context.Canceled.Error() {
+				t.Fatalf("mid-page = (%s, %v), want %q", raw, rpcErr, context.Canceled)
+			}
+			if s := probe.take(); s.views != 1 || s.iters != 0 || len(s.reads) != 4 {
+				t.Fatalf("mid-page: views %d, iterators %d, reads %d; want 1, 0, 4", s.views, s.iters, len(s.reads))
+			}
 		})
 	}
 }

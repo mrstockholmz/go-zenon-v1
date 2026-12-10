@@ -417,9 +417,11 @@ func (m *CancelFuseMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock *nom
 	if err != nil {
 		return nil, err
 	}
+	// Pre-spork matches go-zenon CancelFuseMethod.ReceiveBlock + math.U256 ABI pack;
+	// post-spork rejects fused-amount underflow (#160).
 	nextFused, underflow := curFused.Sub(info.Amount)
-	if underflow {
-		return nil, errPlasmaUnderflow
+	if abi_common.IsConsensusHardeningEnforced(ctx) && underflow {
+		return nil, vmerr.ErrInsufficientBalance
 	}
 	// Deletes [0x02] || beneficiary when nextFused == 0 so ChainCache writes [] zero-marker.
 	if err := SaveFusedAmount(ctx, info.Beneficiary, nextFused); err != nil {

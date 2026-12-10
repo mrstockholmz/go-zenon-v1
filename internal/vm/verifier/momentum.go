@@ -424,17 +424,18 @@ func verifyMomentumContent(
 		return err
 	}
 
+	contractReceiveRules := vmerr.ContractReceiveRulesActiveWithParams(params, m.Height)
+
 	if isDP {
 		maxContentBytes := uint64(params.Config().MaxMomentumContentBytes)
 		maxContractBlocks := vars.MaxBasePlasmaInMomentum / pow.EmbeddedSimplePlasma
 		pF, pW := pow.ActivePrices(prevM.Version, prevM.NextFusionPrice, prevM.NextWorkPrice)
 
-		var totalProtoBytes uint64
-		var contractBlockCount uint64
-		var totalBasePlasma uint64
-		var usedFused uint64
-		var usedWork uint64
-
+		// Pass 1: upfront contentByteBound check across all blocks (matching
+		// go-zenon verifier/momentum.go:300-304 check order before ValidPrice;
+		// MomentumVM.ApplyMomentum additionally enforces MaxMomentumContentBytes
+		// after ApplyBlock populates canonical BasePlasma & TotalPlasma).
+		var totalWireProtoBytes uint64
 		for _, blk := range detailed.AccountBlocks {
 			raw, err := blk.SerializeProto()
 			if err != nil {
@@ -443,11 +444,18 @@ func verifyMomentumContent(
 				}
 				return vmerr.InternalError(err)
 			}
-			totalProtoBytes += uint64(len(raw))
-			if totalProtoBytes > maxContentBytes {
+			totalWireProtoBytes += uint64(len(raw))
+			if totalWireProtoBytes > maxContentBytes {
 				return vmerr.UncommittedBodyError(vmerr.ErrMContentTooBig)
 			}
+		}
 
+		var contractBlockCount uint64
+		var totalBasePlasma uint64
+		var usedFused uint64
+		var usedWork uint64
+
+		for _, blk := range detailed.AccountBlocks {
 			if types.IsEmbeddedAddress(blk.Address) {
 				contractBlockCount++
 				if contractBlockCount > maxContractBlocks {
@@ -499,14 +507,28 @@ func verifyMomentumContent(
 
 	// Verify per-address gap-free Previous() contiguity strictly in Content order
 	// (guaranteed equal to AccountBlocks order by VerifyDetailedContentMatch).
-	return verifyPerAddressContiguity(momentumStore, detailed.AccountBlocks)
+	return verifyPerAddressContiguity(momentumStore, detailed.AccountBlocks, contractReceiveRules)
 }
 
 func isBatchedContractSend(blk *nom.AccountBlock) bool {
 	return blk != nil && blk.BlockType == nom.BlockTypeContractSend && types.IsEmbeddedAddress(blk.Address)
 }
 
-func verifyPerAddressContiguity(ms *chain.MomentumStore, blocks []*nom.AccountBlock) error {
+func leafPrevious(blk *nom.AccountBlock) (types.HashHeight, bool) {
+	cur := blk
+	for len(cur.DescendantBlocks) > 0 {
+		if cur.DescendantBlocks[0] == nil {
+			return types.ZeroHashHeight, false
+		}
+		cur = cur.DescendantBlocks[0]
+	}
+	if cur.Height == 0 {
+		return types.ZeroHashHeight, false
+	}
+	return cur.Previous(), true
+}
+
+func verifyPerAddressContiguity(ms *chain.MomentumStore, blocks []*nom.AccountBlock, contractReceiveRules bool) error {
 	if len(blocks) == 0 {
 		return nil
 	}
@@ -528,14 +550,26 @@ func verifyPerAddressContiguity(ms *chain.MomentumStore, blocks []*nom.AccountBl
 			if blk.BlockType != nom.BlockTypeContractReceive {
 				return vmerr.ErrABDescendantMustBeZero
 			}
-			for _, desc := range blk.DescendantBlocks {
-				if desc == nil || desc.Height == 0 {
+			if contractReceiveRules {
+				for _, desc := range blk.DescendantBlocks {
+					if desc == nil || desc.Height == 0 {
+						return vmerr.DescendantVerifyError(vmerr.ErrABMHeightMissing)
+					}
+					if desc.Address != blk.Address || desc.Previous() != expectedPrev {
+						return vmerr.DescendantVerifyError(vmerr.ErrABPreviousMissing)
+					}
+					expectedPrev = desc.Identifier()
+				}
+			} else {
+				leafPrev, valid := leafPrevious(blk)
+				if !valid {
 					return vmerr.DescendantVerifyError(vmerr.ErrABMHeightMissing)
 				}
-				if desc.Address != blk.Address || desc.Previous() != expectedPrev {
-					return vmerr.DescendantVerifyError(vmerr.ErrABPreviousMissing)
+				if leafPrev != expectedPrev {
+					return vmerr.ErrABPreviousMissing
 				}
-				expectedPrev = desc.Identifier()
+				frontiers[blk.Address] = blk.Identifier()
+				continue
 			}
 		}
 

@@ -349,7 +349,9 @@ func NextResourcePrice(price, used, target uint64, vars PlasmaVariables) uint64 
 	if p1Hi > pMaxHi || (p1Hi == pMaxHi && p1Lo > pMaxLo) {
 		outHi, outLo = pMaxHi, pMaxLo
 	}
-	if outHi > 0 {
+	// Saturate at math.MaxUint64 when nextPrice exceeds uint64 (#159, matching
+	// go-zenon dp.nextResourcePrice !nextPriceBig.IsUint64()).
+	if outHi != 0 {
 		return math.MaxUint64
 	}
 	if outLo < MinResourcePrice {

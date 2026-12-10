@@ -496,9 +496,11 @@ NODE_FAULTS: Dict[str, List[NodeFault]] = {
                 (
                     "\tif refundActive &&\n"
                     "\t\ttypes.IsEmbeddedAddress(sendBlock.Address) &&\n"
+                    "\t\ttypes.IsEmbeddedAddress(sendBlock.ToAddress) &&\n"
                     "\t\tlen(sendBlock.Data) == 0 {",
                     "\tif false && refundActive &&\n"
                     "\t\ttypes.IsEmbeddedAddress(sendBlock.Address) &&\n"
+                    "\t\ttypes.IsEmbeddedAddress(sendBlock.ToAddress) &&\n"
                     "\t\tlen(sendBlock.Data) == 0 {",
                 ),
             ),
@@ -763,12 +765,10 @@ NODE_FAULTS: Dict[str, List[NodeFault]] = {
             file_rel="internal/vm/contracts/bridge/methods_bridge.go",
             replacements=(
                 (
-                    "\tif frontier.Height < req.RegistrationMomentumHeight ||\n"
-                    "\t\tfrontier.Height-req.RegistrationMomentumHeight < uint64(pair.RedeemDelay) {\n"
+                    "\tif frontier.Height-req.RegistrationMomentumHeight < uint64(pair.RedeemDelay) {\n"
                     "\t\treturn nil, vmerr.ErrInvalidRedeemPeriod\n"
                     "\t}",
-                    "\tif false && (frontier.Height < req.RegistrationMomentumHeight ||\n"
-                    "\t\tfrontier.Height-req.RegistrationMomentumHeight < uint64(pair.RedeemDelay)) {\n"
+                    "\tif false && frontier.Height-req.RegistrationMomentumHeight < uint64(pair.RedeemDelay) {\n"
                     "\t\treturn nil, vmerr.ErrInvalidRedeemPeriod\n"
                     "\t}",
                 ),
@@ -783,10 +783,18 @@ NODE_FAULTS: Dict[str, List[NodeFault]] = {
             file_rel="internal/vm/abi_common/methods.go",
             replacements=(
                 (
-                    "\tif frontier.Height <= info.ChallengeStartHeight || frontier.Height-info.ChallengeStartHeight <= delay {\n"
+                    "\t\tif frontier.Height <= info.ChallengeStartHeight || frontier.Height-info.ChallengeStartHeight <= delay {\n"
+                    "\t\t\treturn false, vmerr.ErrTimeChallengeNotDue\n"
+                    "\t\t}",
+                    "\t\tif frontier.Height <= info.ChallengeStartHeight || frontier.Height-info.ChallengeStartHeight < delay {\n"
+                    "\t\t\treturn false, vmerr.ErrTimeChallengeNotDue\n"
+                    "\t\t}",
+                ),
+                (
+                    "\t} else if info.ChallengeStartHeight+delay >= frontier.Height {\n"
                     "\t\treturn false, vmerr.ErrTimeChallengeNotDue\n"
                     "\t}",
-                    "\tif frontier.Height < info.ChallengeStartHeight || frontier.Height-info.ChallengeStartHeight < delay {\n"
+                    "\t} else if info.ChallengeStartHeight+delay > frontier.Height {\n"
                     "\t\treturn false, vmerr.ErrTimeChallengeNotDue\n"
                     "\t}",
                 ),

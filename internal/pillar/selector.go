@@ -119,12 +119,13 @@ func ComputeBudgets(isDP bool, vars pow.PlasmaVariables, params *common.Protocol
 	if vars.MaxBasePlasmaInMomentum == 0 {
 		vars = pow.DefaultPlasmaVariablesFromParams(params)
 	}
+	maxContractBlocks := vars.MaxBasePlasmaInMomentum / ContractBlockBasePlasma
 	return Budgets{
 		MaxWireBytes:      maxWire,
 		MaxProtoBytes:     maxProto,
 		MaxUserPlasma:     vars.MaxBasePlasmaInMomentum,
-		MaxContractBlocks: vars.MaxBasePlasmaInMomentum / ContractBlockBasePlasma,
-		MaxAccountBlocks:  vars.MaxBasePlasmaInMomentum / UserBlockBasePlasma,
+		MaxContractBlocks: maxContractBlocks,
+		MaxAccountBlocks:  vars.MaxBasePlasmaInMomentum/UserBlockBasePlasma + maxContractBlocks,
 	}
 }
 
@@ -659,17 +660,32 @@ func evaluateContractBatch(
 		if blk == nil || blk.Address != addr || blk.Height == 0 {
 			return startPrev, 0, 0, SkipContiguity
 		}
-		// Check nested DescendantBlocks contiguity (live AccountPool representation).
 		if len(blk.DescendantBlocks) > 0 {
 			if blk.BlockType != nom.BlockTypeContractReceive {
 				return startPrev, 0, 0, SkipContiguity
 			}
-			for _, desc := range blk.DescendantBlocks {
-				if desc == nil || desc.Address != addr || desc.Height == 0 ||
-					desc.BlockType != nom.BlockTypeContractSend || desc.Previous() != curPrev {
+			if len(batch) == 1 {
+				// Direct 1-element [ContractReceive] batch with nested DescendantBlocks.
+				for _, desc := range blk.DescendantBlocks {
+					if desc == nil || desc.Address != addr || desc.Height == 0 ||
+						desc.BlockType != nom.BlockTypeContractSend || desc.Previous() != curPrev {
+						return startPrev, 0, 0, SkipContiguity
+					}
+					curPrev = desc.Identifier()
+				}
+			} else {
+				// Expanded [d_0, ..., d_{k-1}, recv] batch: verify prefix matches DescendantBlocks.
+				if len(batch)-1 != len(blk.DescendantBlocks) {
 					return startPrev, 0, 0, SkipContiguity
 				}
-				curPrev = desc.Identifier()
+				for j, desc := range blk.DescendantBlocks {
+					if desc == nil || batch[j] == nil ||
+						desc.Address != addr || desc.Height == 0 ||
+						desc.BlockType != nom.BlockTypeContractSend ||
+						batch[j].Identifier() != desc.Identifier() {
+						return startPrev, 0, 0, SkipContiguity
+					}
+				}
 			}
 		}
 		if blk.Previous() != curPrev {
@@ -700,6 +716,9 @@ func evaluateContractBatch(
 
 	if validateBlock != nil {
 		for _, blk := range batch {
+			if blk.BlockType == nom.BlockTypeContractSend {
+				continue
+			}
 			if err := validateBlock(blk); err != nil {
 				return startPrev, 0, 0, SkipValidation
 			}
@@ -801,7 +820,7 @@ func (cs *ContentSelector) SelectAndBuildMomentum(ctx context.Context, req Build
 	var userQueues []CandidateQueue
 
 	for _, addr := range uncommittedAddrs {
-		blocks := cs.ap.GetUncommittedAccountBlocksByAddress(addr)
+		blocks := cs.ap.GetUncommittedAccountBlocksExpanded(addr)
 		if len(blocks) == 0 {
 			continue
 		}

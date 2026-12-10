@@ -1070,7 +1070,7 @@ func (s *LegacyServer) setupConn(ctx context.Context, conn net.Conn, dialTarget 
 	}
 
 	// Check peer identity, version, caps, and limits before lifting pre-handshake cap.
-	if remoteHS.Version < p2p.BaseProtocolVersion {
+	if remoteHS.Version != p2p.BaseProtocolVersion {
 		_ = rc.WriteDisc(p2p.DiscIncompatibleVersion, discWriteTimeout)
 		_ = rc.Close()
 		return false

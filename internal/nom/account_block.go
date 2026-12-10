@@ -1015,7 +1015,7 @@ func decodeAccountBlockRLPStream(b []byte) (*AccountBlock, []byte, error) {
 		if blk.ToAddress, err = types.BytesToAddress(raw); err != nil {
 			return nil, nil, ErrInvalidAccountBlockRLP
 		}
-		if blk.Amount, rem, err = rlp.DecodeUint256Bounded(rem, 255); err != nil {
+		if blk.Amount, rem, err = rlp.DecodeUint256(rem); err != nil {
 			return nil, nil, err
 		}
 		if raw, rem, err = rlp.SplitString(rem); err != nil {
@@ -1349,8 +1349,7 @@ func (ab *AccountBlock) UnmarshalJSON(data []byte) error {
 				if !bytes.Equal(raw, []byte("null")) {
 					return jsonx.ErrInvalidJSON
 				}
-				f.blk.DescendantBlocks = append(f.blk.DescendantBlocks, nil)
-				continue
+				return errors.New("descendant block at index " + strconv.Itoa(len(f.blk.DescendantBlocks)) + " is null")
 			}
 			if err := cur.BeginObject(); err != nil {
 				return err

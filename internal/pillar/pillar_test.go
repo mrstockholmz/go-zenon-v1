@@ -754,11 +754,11 @@ func TestContentSelector_AllFiveBudgetsIndividually(t *testing.T) {
 
 	t.Run("4_MaxContractBlocks", func(t *testing.T) {
 		// MaxBasePlasmaInMomentum = 210,000 -> MaxContractBlocks = 210,000 / 52,500 = 4,
-		// MaxAccountBlocks = 210,000 / 21,000 = 10.
+		// MaxAccountBlocks = 210,000 / 21,000 + 210,000 / 52,500 = 10 + 4 = 14.
 		vars := pow.DefaultPlasmaVariables()
 		vars.MaxBasePlasmaInMomentum = 210_000
 		budgets := ComputeBudgets(true, vars, nil)
-		if budgets.MaxContractBlocks != 4 || budgets.MaxAccountBlocks != 10 {
+		if budgets.MaxContractBlocks != 4 || budgets.MaxAccountBlocks != 14 {
 			t.Fatalf("unexpected budgets: contracts=%d accounts=%d", budgets.MaxContractBlocks, budgets.MaxAccountBlocks)
 		}
 
@@ -801,14 +801,15 @@ func TestContentSelector_AllFiveBudgetsIndividually(t *testing.T) {
 
 	t.Run("5a_MaxAccountBlocks_PostDP", func(t *testing.T) {
 		vars := pow.DefaultPlasmaVariables()
-		vars.MaxBasePlasmaInMomentum = 210_000 // MaxAccountBlocks = 10
+		vars.MaxBasePlasmaInMomentum = 210_000 // MaxAccountBlocks = 10 + 4 = 14
 		budgets := ComputeBudgets(true, vars, nil)
-		if budgets.MaxAccountBlocks != 10 {
-			t.Fatalf("MaxAccountBlocks=%d, want 10", budgets.MaxAccountBlocks)
+		if budgets.MaxAccountBlocks != 14 {
+			t.Fatalf("MaxAccountBlocks=%d, want 14", budgets.MaxAccountBlocks)
 		}
+		budgets.MaxUserPlasma = math.MaxUint64 // isolate MaxAccountBlocks cap from MaxUserPlasma=210,000
 
 		var queues []CandidateQueue
-		for i := 0; i < 15; i++ {
+		for i := 0; i < 16; i++ {
 			addr := testUserAddr(byte(0x40 + i))
 			blk := makeSyntheticUserBlock(addr, types.ZeroHashHeight, 21_000, 21_000, nil)
 			queues = append(queues, CandidateQueue{Address: addr, Blocks: []*nom.AccountBlock{blk}})
@@ -820,8 +821,8 @@ func TestContentSelector_AllFiveBudgetsIndividually(t *testing.T) {
 			WorkPrice:   1_000,
 			UserQueues:  queues,
 		})
-		if res.UsedAccountBlocks != 10 || len(res.Selected) != 10 {
-			t.Fatalf("got %d selected, want 10", len(res.Selected))
+		if res.UsedAccountBlocks != 14 || len(res.Selected) != 14 {
+			t.Fatalf("got %d selected, want 14", len(res.Selected))
 		}
 	})
 

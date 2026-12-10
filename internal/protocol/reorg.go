@@ -917,10 +917,11 @@ func (rm *ReorgManager) pruneStaleAccountPoolLocked() (notify func()) {
 		return notify
 	}
 	req, err := chain.NewAcknowledgementRequirement(ms)
-	if err != nil || !req.Active() {
+	if err != nil {
+		rm.ap.MarkPruneDirty()
 		return notify
 	}
-	_, notify = rm.ap.PruneStaleUncommittedDeferred(req)
+	_, notify = rm.ap.PruneAfterRollbackDeferred(ms, req)
 	return notify
 }
 

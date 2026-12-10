@@ -175,7 +175,11 @@ func generateSubID() (string, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
 	}
-	return "0x" + hex.EncodeToString(raw[:]), nil
+	trimmed := strings.TrimLeft(hex.EncodeToString(raw[:]), "0")
+	if trimmed == "" {
+		trimmed = "0"
+	}
+	return "0x" + trimmed, nil
 }
 
 // Subscribe registers a subscription for connID on stream (and optional addr),
@@ -429,16 +433,6 @@ func (sm *SubscriptionManager) InsertDetailedMomentum(dm *nom.DetailedMomentum) 
 			}
 			for _, ent := range m {
 				addrSubEvents[ent] = append(addrSubEvents[ent], ev)
-			}
-		}
-		if blk.ToAddress != blk.Address && blk.ToAddress != types.ZeroAddress {
-			if m := sm.addrSubs[blk.ToAddress]; len(m) > 0 {
-				if addrSubEvents == nil {
-					addrSubEvents = make(map[*subEntry][]SubAccountBlockEvent, len(m))
-				}
-				for _, ent := range m {
-					addrSubEvents[ent] = append(addrSubEvents[ent], ev)
-				}
 			}
 		}
 		isSend := blk.BlockType == nom.BlockTypeUserSend || blk.BlockType == nom.BlockTypeContractSend

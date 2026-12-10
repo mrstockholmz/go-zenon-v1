@@ -225,6 +225,21 @@ func (mvm *MomentumVM) ApplyMomentum(
 		executedBlocks[i] = tx.Block
 	}
 
+	if m.Version >= params.Config().MomentumVersionV2 && !opts.SkipHeaderVerify {
+		maxContentBytes := uint64(params.Config().MaxMomentumContentBytes)
+		var totalExecProto uint64
+		for _, execBlk := range executedBlocks {
+			raw, err := execBlk.SerializeProto()
+			if err != nil {
+				return nil, vmerr.InternalError(err)
+			}
+			totalExecProto += uint64(len(raw))
+			if totalExecProto > maxContentBytes {
+				return nil, vmerr.ErrMContentTooBig
+			}
+		}
+	}
+
 	// Canonical Momentum.ChangesHash EXCLUDES momentum's own [0x00/0x01/0x02]
 	// while INCLUDING all confirmed accounts' [0x03]||addr||[0x00/0x01/0x02] +
 	// account state + [0x04] + [0x05] + [0x08] + [0x09] (spec/03 §4.1).

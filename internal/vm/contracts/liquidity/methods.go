@@ -36,7 +36,7 @@ func (*DonateMethod) validateSend(block *nom.AccountBlock, repack bool) error {
 	if err := ABI().UnpackEmptyMethod("Donate", block.Data); err != nil {
 		return vmerr.ErrUnpackError
 	}
-	if block.Amount.IsZero() || block.TokenStandard == types.ZeroTokenStandard {
+	if block.Amount.IsZero() {
 		return vmerr.ErrInvalidTokenOrAmount
 	}
 	if repack {
@@ -205,9 +205,6 @@ func (m *BurnZnnMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock *nom.Ac
 	}
 	if !ctx.IsSporkActive(abi_common.AcceleratorSporkID(ctx, params)) {
 		return nil, nil
-	}
-	if burnAmt.IsZero() {
-		return nil, vmerr.ErrInvalidTokenOrAmount
 	}
 	bal, err := ctx.Balance(types.ZnnTokenStandard)
 	if err != nil {
@@ -1066,27 +1063,37 @@ func (m *ProposeAdministratorMethod) ReceiveBlock(ctx abi_common.VmContext, send
 	}
 	si.GuardiansVotes[slot] = proposed
 
-	var reached bool
+	var elected *types.Address
 	if ctx.IsSporkActive(abi_common.DynamicPlasmaSporkID(ctx, m.params)) {
-		count := 0
-		for _, v := range si.GuardiansVotes {
-			if v == proposed {
-				count++
+		votes := make(map[types.Address]int, len(si.GuardiansVotes))
+		threshold := len(si.Guardians) / 2
+		for _, vote := range si.GuardiansVotes {
+			if !vote.IsZero() {
+				votes[vote]++
+				if votes[vote] > threshold {
+					v := vote
+					elected = &v
+					break
+				}
 			}
 		}
-		reached = count > len(si.Guardians)/2
 	} else {
-		var count uint8
-		for _, v := range si.GuardiansVotes {
-			if v == proposed {
-				count++
+		votes := make(map[types.Address]uint8, len(si.GuardiansVotes))
+		threshold := uint8(len(si.Guardians) / 2)
+		for _, vote := range si.GuardiansVotes {
+			if !vote.IsZero() {
+				votes[vote]++
+				if votes[vote] > threshold {
+					v := vote
+					elected = &v
+					break
+				}
 			}
 		}
-		reached = int(count) > len(si.Guardians)/2
 	}
 
-	if reached {
-		li.Administrator = proposed
+	if elected != nil {
+		li.Administrator = *elected
 		if err := SaveLiquidityInfo(ctx, li); err != nil {
 			return nil, err
 		}

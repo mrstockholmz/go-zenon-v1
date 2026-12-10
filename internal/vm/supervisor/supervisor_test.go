@@ -978,12 +978,13 @@ func TestContractReceiveRollbackRefundSporkAndIssue239(t *testing.T) {
 		t.Fatalf("matching external ContractReceive failed: %v", err)
 	}
 
-	// --- Test B: AutoReceiveMismatchError (Issue #239: IsValidationError == true) ---
+	// --- Test B: Issue #239 rollback mismatch (rbCause != nil -> AutoReceiveFailedGenerationMismatchError, IsValidationError == false) ---
 	badCH := txDirty.Block.Copy()
 	badCH.ChangesHash[0] ^= 0xff
 	err := func() error { _, e := sup.VerifyAndApplyContractReceive(vctx2, badCH, DefaultApplyOptions()); return e }()
-	if !errors.Is(err, vmerr.ErrAutoReceiveChangesHashMismatch) || !vmerr.IsValidationError(err) {
-		t.Fatalf("tampered ChangesHash: got %v, want validation AutoReceiveMismatchError(ChangesHash)", err)
+	var failedGenDirty *vmerr.AutoReceiveFailedGenerationMismatchError
+	if !errors.As(err, &failedGenDirty) || !errors.Is(err, vmerr.ErrPermissionDenied) || vmerr.IsValidationError(err) {
+		t.Fatalf("tampered ChangesHash on rolled-back receive: got %v, want non-validation AutoReceiveFailedGenerationMismatchError(ErrPermissionDenied)", err)
 	}
 
 	badRawH := txDirty.Block.Copy()
@@ -1000,8 +1001,8 @@ func TestContractReceiveRollbackRefundSporkAndIssue239(t *testing.T) {
 	badH.Data = []byte{0, 0, 0, 0, 0, 0, 0, 1} // self-consistent Hash, matching ChangesHash, differing Data -> differing Hash!
 	badH.Hash = badH.ComputeHash()
 	err = func() error { _, e := sup.VerifyAndApplyContractReceive(vctx2, badH, DefaultApplyOptions()); return e }()
-	if !errors.Is(err, vmerr.ErrAutoReceiveHashMismatch) || !vmerr.IsValidationError(err) {
-		t.Fatalf("tampered Hash: got %v, want validation AutoReceiveMismatchError(Hash)", err)
+	if !errors.As(err, &failedGenDirty) || !errors.Is(err, vmerr.ErrPermissionDenied) || vmerr.IsValidationError(err) {
+		t.Fatalf("tampered Hash on rolled-back receive: got %v, want non-validation AutoReceiveFailedGenerationMismatchError(ErrPermissionDenied)", err)
 	}
 
 	// Commit txDirty into momentum 3 so cursor advances to 1 for Step5Fail!
@@ -1166,6 +1167,12 @@ func TestContractReceiveRollbackRefundSporkAndIssue239(t *testing.T) {
 	}
 	if binary.BigEndian.Uint64(txDeposit.Block.Data) != 1 || len(txDeposit.Block.DescendantBlocks) != 0 {
 		t.Fatalf("expected clean deposit Data=be_u64(1) & 0 descendants, got data=%x desc=%d", txDeposit.Block.Data, len(txDeposit.Block.DescendantBlocks))
+	}
+	// On a successful receive (rbCause == nil), tampered ChangesHash returns validation AutoReceiveMismatchError!
+	badDepCH := txDeposit.Block.Copy()
+	badDepCH.ChangesHash[0] ^= 0xff
+	if _, err := sup.VerifyAndApplyContractReceive(vctx8, badDepCH, DefaultApplyOptions()); !errors.Is(err, vmerr.ErrAutoReceiveChangesHashMismatch) || !vmerr.IsValidationError(err) {
+		t.Fatalf("tampered ChangesHash on succeeded receive: got %v, want validation AutoReceiveMismatchError(ChangesHash)", err)
 	}
 }
 

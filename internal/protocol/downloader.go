@@ -394,8 +394,12 @@ func (d *Downloader) ReadyToProduce() bool {
 	if info.State == SyncStateSyncDone {
 		return true
 	}
+	if info.State == SyncStateNotEnoughPeers {
+		return false
+	}
 	d.mu.Lock()
-	stalled := d.clock.Now().Sub(d.lastCanonicalProgress) >= ProducerStallWindow
+	inFlight := len(d.inFlightImportSet) > 0
+	stalled := !inFlight && d.clock.Now().Sub(d.lastCanonicalProgress) >= ProducerStallWindow
 	d.mu.Unlock()
 	return stalled
 }

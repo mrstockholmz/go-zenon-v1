@@ -70,9 +70,20 @@ func buildLUP194Fixture(t *testing.T) *lup194Fixture {
 		f.patch.Put(contractStorageKey(types.BridgeContract, subkey), value)
 	}
 
-	// Two networks for getAllNetworks.
+	// Two networks for getAllNetworks: (2, 1) has the active ZNN pair; (2, 3) has none.
+	activePairRaw, err := bridge.ABI().PackVariable("tokenPair",
+		types.ZnnTokenStandard, "0x"+strings.Repeat("22", 20),
+		true, true, true, common.FromUint64(1), uint32(0), uint32(10), "{}",
+	)
+	if err != nil {
+		t.Fatalf("pack tokenPair: %v", err)
+	}
 	for _, nc := range [][2]uint32{{2, 1}, {2, 3}} {
-		raw, err := bridge.ABI().PackVariable("networkInfo", nc[0], nc[1], fmt.Sprintf("net-%d-%d", nc[0], nc[1]), "0xbridge", "{}", [][]byte{})
+		var pairs [][]byte
+		if nc[0] == 2 && nc[1] == 1 {
+			pairs = [][]byte{activePairRaw}
+		}
+		raw, err := bridge.ABI().PackVariable("networkInfo", nc[0], nc[1], fmt.Sprintf("net-%d-%d", nc[0], nc[1]), "0xbridge", "{}", pairs)
 		if err != nil {
 			t.Fatalf("pack networkInfo: %v", err)
 		}
@@ -166,14 +177,25 @@ func buildLUP194Fixture(t *testing.T) *lup194Fixture {
 			txHash: f.tieTxHash, logIndex: li, toAddress: f.unwrapAddrs[0], value: raw, decodable: true,
 		})
 	}
-	// Undecodable value that still contains unwrapAddrs[0]: passes the raw
-	// prefilter, fails to decode, and is skipped (never counted) as before.
-	f.unwraps = append(f.unwraps, lup194UnwrapFixture{
-		txHash:    types.NewHash([]byte("lup194-unwrap-corrupt")),
-		logIndex:  3,
-		toAddress: f.unwrapAddrs[0],
-		value:     append([]byte{1, 2, 3}, f.unwrapAddrs[0][:]...),
-	})
+	// Two unwraps on networks without an active token pair ((2, 3) has no pairs;
+	// (9, 9) is an unknown network): decoded when matching, excluded by #95
+	// CheckNetworkAndPairExist active-pair filter.
+	for idx, nc := range [][2]uint32{{2, 3}, {9, 9}} {
+		raw, err := bridge.ABI().PackVariable("unwrapRequest",
+			uint64(25+idx), nc[0], nc[1], f.unwrapAddrs[0], "0x"+strings.Repeat("22", 20),
+			types.ZnnTokenStandard, common.FromUint64(uint64(8000+idx)), fmt.Sprintf("inactive-%d", idx), uint8(0), uint8(0),
+		)
+		if err != nil {
+			t.Fatalf("pack inactive unwrapRequest %d: %v", idx, err)
+		}
+		f.unwraps = append(f.unwraps, lup194UnwrapFixture{
+			txHash:    types.NewHash([]byte("lup194-unwrap-inactive"), []byte{byte(idx)}),
+			logIndex:  uint32(idx),
+			toAddress: f.unwrapAddrs[0],
+			value:     raw,
+			decodable: false, // inactive pair: not counted in active unwrap listings
+		})
+	}
 	for _, u := range f.unwraps {
 		k := bridge.UnwrapRequestKey(u.txHash, u.logIndex)
 		put(append(k[:], u.extraKeySuffix...), u.value)
@@ -519,6 +541,19 @@ func TestLUP194DeepPageRetentionBoundedAtDefaultCap(t *testing.T) {
 	n := wcap + 904
 	to := makeKey(94).addr
 	p := storage.NewPatch()
+	activePairRaw, err := bridge.ABI().PackVariable("tokenPair",
+		types.ZnnTokenStandard, "0x"+strings.Repeat("22", 20),
+		true, true, true, common.FromUint64(1), uint32(0), uint32(10), "{}",
+	)
+	if err != nil {
+		t.Fatalf("pack tokenPair: %v", err)
+	}
+	netRaw, err := bridge.ABI().PackVariable("networkInfo", uint32(2), uint32(1), "net-2-1", "0xbridge", "{}", [][]byte{activePairRaw})
+	if err != nil {
+		t.Fatalf("pack networkInfo: %v", err)
+	}
+	netKey := bridge.NetworkInfoKey(2, 1)
+	p.Put(contractStorageKey(types.BridgeContract, netKey[:]), netRaw)
 	for i := 0; i < n; i++ {
 		h := uint64(100 + (i*37)%(n/3)) // heavy height ties
 		id := types.NewHash([]byte("lup194-deep-wrap"), []byte{byte(i), byte(i >> 8)})

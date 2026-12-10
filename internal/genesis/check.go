@@ -17,6 +17,11 @@ var (
 	ErrNilGenesisConfig        = errors.New("genesis: nil config")
 	ErrMissingSporkAddress     = errors.New("genesis: missing spork address")
 	ErrMissingSwapConfig       = errors.New("genesis: missing swap config")
+	ErrMissingTokenConfig      = errors.New("genesis: missing token config")
+	ErrMissingPillarConfig     = errors.New("genesis: missing pillar config")
+	ErrMissingPlasmaConfig     = errors.New("genesis: missing plasma config")
+	ErrMissingGenesisBlocks    = errors.New("genesis: missing genesis blocks")
+	ErrInvalidContractBalance  = errors.New("genesis: unexpected token standard on embedded contract")
 	ErrInvalidChainIdentifier  = errors.New("genesis: chain identifier must be non-zero")
 	ErrInvalidGenesisTimestamp = errors.New("genesis: timestamp must be non-negative")
 	ErrNilGenesisBlock         = errors.New("genesis: nil genesis block config")
@@ -57,6 +62,18 @@ func CheckGenesis(cfg *GenesisConfig) error {
 	}
 	if cfg.SporkAddress == nil {
 		return ErrMissingSporkAddress
+	}
+	if cfg.GenesisBlocks == nil {
+		return ErrMissingGenesisBlocks
+	}
+	if cfg.TokenConfig == nil {
+		return ErrMissingTokenConfig
+	}
+	if cfg.PillarConfig == nil {
+		return ErrMissingPillarConfig
+	}
+	if cfg.PlasmaConfig == nil {
+		return ErrMissingPlasmaConfig
 	}
 	if cfg.SwapConfig == nil {
 		return ErrMissingSwapConfig
@@ -139,6 +156,13 @@ func CheckGenesis(cfg *GenesisConfig) error {
 	if plasmaQsr.Cmp(totalFusedQsr) != 0 {
 		return fmt.Errorf("%w: contract=%s fusions=%s", ErrPlasmaBalanceMismatch, plasmaQsr, totalFusedQsr)
 	}
+	if blk := blocksByAddr[types.PlasmaContract]; blk != nil {
+		for zts := range blk.BalanceList {
+			if zts != types.QsrTokenStandard {
+				return fmt.Errorf("%w: PlasmaContract holds %s", ErrInvalidContractBalance, zts)
+			}
+		}
+	}
 
 	// 3. Validate PillarConfig pillars, delegations, legacy pillars, and PillarContract ZNN conservation.
 	wantPillarStake := common.FromUint64(PillarStakeAmount)
@@ -202,13 +226,27 @@ func CheckGenesis(cfg *GenesisConfig) error {
 	if pillarZnn.Cmp(totalPillarZnn) != 0 {
 		return fmt.Errorf("%w: contract=%s pillars=%s", ErrPillarBalanceMismatch, pillarZnn, totalPillarZnn)
 	}
+	if blk := blocksByAddr[types.PillarContract]; blk != nil {
+		for zts := range blk.BalanceList {
+			if zts != types.ZnnTokenStandard {
+				return fmt.Errorf("%w: PillarContract holds %s", ErrInvalidContractBalance, zts)
+			}
+		}
+	}
 
-	// 4. Validate SwapContract ZNN & QSR balances are both 0 and SwapConfig entries are unique.
+	// 4. Validate SwapContract ZNN & QSR balances are both 0 (and no other ZTS), and SwapConfig entries are unique.
 	if swapZnn := balanceOf(types.SwapContract, types.ZnnTokenStandard); !swapZnn.IsZero() {
 		return fmt.Errorf("%w: ZNN=%s", ErrSwapBalanceNonZero, swapZnn)
 	}
 	if swapQsr := balanceOf(types.SwapContract, types.QsrTokenStandard); !swapQsr.IsZero() {
 		return fmt.Errorf("%w: QSR=%s", ErrSwapBalanceNonZero, swapQsr)
+	}
+	if blk := blocksByAddr[types.SwapContract]; blk != nil {
+		for zts := range blk.BalanceList {
+			if zts != types.ZnnTokenStandard && zts != types.QsrTokenStandard {
+				return fmt.Errorf("%w: SwapContract holds %s", ErrInvalidContractBalance, zts)
+			}
+		}
 	}
 	if cfg.SwapConfig != nil {
 		seenSwap := make(map[types.Hash]struct{}, len(cfg.SwapConfig.Entries))

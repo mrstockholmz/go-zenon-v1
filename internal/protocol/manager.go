@@ -925,7 +925,7 @@ func (pm *ProtocolManager) handleMessage(ctx context.Context, pp *ProtocolPeer, 
 		return p2p.DiscProtocolError
 
 	case NewBlockHashesMsg:
-		hashes, err := DecodeHashListMsgStrict(msg.Payload, MaxHashFetch)
+		hashes, err := DecodeHashListMsg(msg.Payload, MaxHashFetch)
 		if err != nil {
 			return p2p.DiscProtocolError
 		}
@@ -983,7 +983,7 @@ func (pm *ProtocolManager) handleMessage(ctx context.Context, pp *ProtocolPeer, 
 		return pp.writeMsg(BlockHashesMsg, payload)
 
 	case BlockHashesMsg:
-		hashes, err := DecodeHashListMsgStrict(msg.Payload, MaxHashFetch)
+		hashes, err := DecodeHashListMsg(msg.Payload, MaxHashFetch)
 		if err != nil {
 			return p2p.DiscProtocolError
 		}

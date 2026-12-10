@@ -159,6 +159,7 @@ func TestNodeHighTPSPlasmaProfileNonAlphanetAndAlphanetGuard(t *testing.T) {
 		cfg.PlasmaProfile = pow.PlasmaProfileFlat
 		cfg.RPC.EnableHTTP = false
 		cfg.RPC.EnableWS = false
+		cfg.Net.MinPeers = 0
 		cfg.Net.PeerstoreDir = &emptyPS
 
 		n, err := New(cfg, Options{
@@ -237,6 +238,7 @@ func TestNodeHighTPSPlasmaProfileNonAlphanetAndAlphanetGuard(t *testing.T) {
 		cfg.RPC.HTTPHost = "127.0.0.1"
 		cfg.RPC.HTTPPort = 0
 		cfg.RPC.EnableWS = false
+		cfg.Net.MinPeers = 0
 		cfg.Net.PeerstoreDir = &emptyPS
 
 		startUnix := int64(1_700_000_000)
@@ -402,6 +404,7 @@ func TestNodeHighTPSPlasmaProfileNonAlphanetAndAlphanetGuard(t *testing.T) {
 		cfg.PlasmaProfile = pow.PlasmaProfileFlat
 		cfg.RPC.EnableHTTP = false
 		cfg.RPC.EnableWS = false
+		cfg.Net.MinPeers = 0
 		cfg.Net.PeerstoreDir = &emptyPS
 
 		customParams, err := common.AlphanetParams().With(func(c *common.ProtocolParamsConfig) {

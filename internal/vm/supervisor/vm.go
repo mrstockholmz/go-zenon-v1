@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -22,8 +23,8 @@ import (
 	"github.com/0x3639/go-zenon-v1/internal/vm/vmerr"
 )
 
-// Canonical 4-byte selectors for the 5 post-DynamicPlasmaSpork send validation
-// gates (spec/05 §4 #2, spec/07 §3, §5, §6).
+// Canonical 4-byte selectors for the 6 post-DynamicPlasmaSpork send validation
+// gates (spec/05 §4 #2, spec/07 §3, §5, §6, and #151 RemoveTokenPair).
 var (
 	selLiquiditySetTokenTuple     = [4]byte{0xf0, 0xad, 0x68, 0xdb} // SetTokenTuple(string[],uint32[],uint32[],uint256[])
 	selHtlcUnlock                 = [4]byte{0xd3, 0x37, 0x91, 0xd3} // Unlock(hash,bytes)
@@ -31,6 +32,7 @@ var (
 	selBridgeUnwrapToken          = [4]byte{0xb6, 0x06, 0x94, 0x01} // UnwrapToken(uint32,uint32,hash,uint32,address,string,uint256,string)
 	selNominateGuardians          = [4]byte{0x68, 0x8a, 0xc6, 0x08} // NominateGuardians(address[])
 	selBridgeChangeTssECDSAPubKey = [4]byte{0x15, 0xa0, 0xc6, 0x41} // ChangeTssECDSAPubKey(string,string,string)
+	selBridgeRemoveTokenPair      = [4]byte{0xb4, 0x97, 0xbf, 0x39} // RemoveTokenPair(uint32,uint32,tokenStandard,string)
 )
 
 const sporkGatedSendABISchemaJSON = `[
@@ -65,6 +67,12 @@ const sporkGatedSendABISchemaJSON = `[
 		{"name":"pubKey","type":"string"},
 		{"name":"oldPubKeySignature","type":"string"},
 		{"name":"newPubKeySignature","type":"string"}
+	]},
+	{"type":"function","name":"RemoveTokenPair","inputs":[
+		{"name":"networkClass","type":"uint32"},
+		{"name":"chainId","type":"uint32"},
+		{"name":"tokenStandard","type":"tokenStandard"},
+		{"name":"tokenAddress","type":"string"}
 	]}
 ]`
 
@@ -410,8 +418,8 @@ func (vm *VM) ApplyTransfer(ctx *AccountVmContext, block *nom.AccountBlock) erro
 	return ctx.SubBalance(block.TokenStandard, block.Amount)
 }
 
-// checkSporkGatedSendRules enforces all 5 post-DynamicPlasmaSpork send-block
-// validation rules specified in spec/05 §4 #2 (including PR #347 secp256k1).
+// checkSporkGatedSendRules enforces all 6 post-DynamicPlasmaSpork send-block
+// validation rules specified in spec/05 §4 #2 (including PR #347 secp256k1 and #151).
 func checkSporkGatedSendRules(block *nom.AccountBlock) error {
 	if block == nil || len(block.Data) < 4 {
 		return nil
@@ -531,6 +539,21 @@ func checkSporkGatedSendRules(block *nom.AccountBlock) error {
 		if _, err := crypto.DecompressPubkey(raw); err != nil {
 			return vmerr.ErrInvalidCompressedECDSAPubKey
 		}
+
+	// 6. Bridge.RemoveTokenPair (#151): ZeroTokenStandard is rejected post-DynamicPlasmaSpork.
+	case block.ToAddress == types.BridgeContract && sel == selBridgeRemoveTokenPair:
+		var param struct {
+			NetworkClass  uint32
+			ChainId       uint32
+			TokenStandard types.ZenonTokenStandard
+			TokenAddress  string
+		}
+		if err := schema.UnpackMethod(&param, "RemoveTokenPair", block.Data); err != nil {
+			return vmerr.ErrUnpackError
+		}
+		if param.TokenStandard == types.ZeroTokenStandard {
+			return vmerr.ErrForbiddenParam
+		}
 	}
 
 	return nil
@@ -608,20 +631,18 @@ func (vm *VM) GenerateEmbeddedReceive(
 		maHeight := confHeight
 		if ctx.address == types.TokenContract &&
 			types.IsEmbeddedAddress(sendBlock.Address) &&
-			len(sendBlock.Data) >= len(vmerr.TokenBurnSelector) {
-			var sel [4]byte
-			copy(sel[:], sendBlock.Data[:4])
-			if sel == vmerr.TokenBurnSelector {
-				activeAtSend, err := isSporkActiveAtHeight(ms, confHeight, refundSporkID)
-				if err != nil {
-					return nil, nil, err
-				}
-				if !activeAtSend {
-					if recH, found, recErr := verifier.EmbeddedRefundRecoveryHeightWithParams(ms, confHeight, ctx.Params()); recErr != nil {
-						return nil, nil, recErr
-					} else if found {
-						maHeight = recH
-					}
+			sendBlock.ToAddress == types.TokenContract &&
+			!sendBlock.Amount.IsZero() &&
+			bytes.Equal(sendBlock.Data, vmerr.TokenBurnSelector[:]) {
+			activeAtSend, err := isSporkActiveAtHeight(ms, confHeight, refundSporkID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !activeAtSend {
+				if recH, found, recErr := verifier.EmbeddedRefundRecoveryHeightWithParams(ms, confHeight, ctx.Params()); recErr != nil {
+					return nil, nil, recErr
+				} else if found {
+					maHeight = recH
 				}
 			}
 		}
@@ -709,6 +730,7 @@ func (vm *VM) GenerateEmbeddedReceive(
 	}
 	if refundActive &&
 		types.IsEmbeddedAddress(sendBlock.Address) &&
+		types.IsEmbeddedAddress(sendBlock.ToAddress) &&
 		len(sendBlock.Data) == 0 {
 		if err := ctx.AddBalance(sendBlock.TokenStandard, sendBlock.Amount); err != nil {
 			return nil, nil, err

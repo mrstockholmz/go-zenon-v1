@@ -1583,3 +1583,102 @@ func TestBridgeRedeemRequiresExactPairAndRedeemable(t *testing.T) {
 		t.Fatalf("request after valid Redeem = (%+v, %v), want Redeemed=1", req, err)
 	}
 }
+
+// TestBridgeRemoveTokenPairZeroZTSParity verifies V-8 parity with go-zenon:
+// RemoveTokenPair accepts types.ZeroTokenStandard on send admission (checking
+// only IsHexAddress and Amount == 0), while SetTokenPair continues to reject
+// types.ZeroTokenStandard with ErrForbiddenParam (issue #151).
+func TestBridgeRemoveTokenPairZeroZTSParity(t *testing.T) {
+	t.Parallel()
+	c := NewContract(nil)
+	ctx := newTestVmCtx(100, 1_700_000_000, nil)
+	admin := DefaultBridgeInfo(ctx.Params()).Administrator
+	nonAdmin := makeAddr(42)
+	validAddr := "0x1111111111111111111111111111111111111111"
+
+	rmMethod, ok := c.GetMethod(SelectorRemoveTokenPair)
+	if !ok {
+		t.Fatal("RemoveTokenPair method not registered")
+	}
+	setMethod, ok := c.GetMethod(SelectorSetTokenPair)
+	if !ok {
+		t.Fatal("SetTokenPair method not registered")
+	}
+
+	rmZeroZTS, err := ABI().PackMethod("RemoveTokenPair", NetworkClassEVM, uint32(1), types.ZeroTokenStandard, validAddr)
+	if err != nil {
+		t.Fatalf("PackMethod RemoveTokenPair(ZeroZTS): %v", err)
+	}
+
+	// 1. ValidateSendBlock MUST accept ZeroTokenStandard with Amount == 0 and valid hex address.
+	sendBlk := &nom.AccountBlock{
+		Address:       nonAdmin,
+		ToAddress:     types.BridgeContract,
+		TokenStandard: types.ZeroTokenStandard,
+		Amount:        common.ZeroUint256(),
+		Data:          append([]byte(nil), rmZeroZTS...),
+	}
+	if err := rmMethod.ValidateSendBlock(sendBlk); err != nil {
+		t.Fatalf("RemoveTokenPair(ZeroZTS) ValidateSendBlock = %v, want nil", err)
+	}
+	if !bytes.Equal(sendBlk.Data, rmZeroZTS) {
+		t.Fatalf("RemoveTokenPair(ZeroZTS) repacked data mismatch")
+	}
+
+	// 2. Invalid hex address and non-zero Amount must still be rejected on send.
+	rmBadAddr, err := ABI().PackMethod("RemoveTokenPair", NetworkClassEVM, uint32(1), types.ZeroTokenStandard, "not-a-hex-address")
+	if err != nil {
+		t.Fatalf("PackMethod RemoveTokenPair(bad addr): %v", err)
+	}
+	if err := rmMethod.ValidateSendBlock(&nom.AccountBlock{
+		Address: nonAdmin, Amount: common.ZeroUint256(), Data: rmBadAddr,
+	}); !errors.Is(err, vmerr.ErrForbiddenParam) {
+		t.Fatalf("RemoveTokenPair(bad addr) ValidateSendBlock = %v, want ErrForbiddenParam", err)
+	}
+	if err := rmMethod.ValidateSendBlock(&nom.AccountBlock{
+		Address: nonAdmin, TokenStandard: types.ZnnTokenStandard, Amount: common.FromUint64(1), Data: append([]byte(nil), rmZeroZTS...),
+	}); !errors.Is(err, vmerr.ErrInvalidTokenOrAmount) {
+		t.Fatalf("RemoveTokenPair(Amount>0) ValidateSendBlock = %v, want ErrInvalidTokenOrAmount", err)
+	}
+
+	// 3. ReceiveBlock handles ZeroTokenStandard normally: non-admin -> ErrPermissionDenied,
+	// admin on unknown network -> ErrUnknownNetwork, admin on known network -> ErrTokenNotFound.
+	if _, err := rmMethod.ReceiveBlock(ctx, sendBlk); !errors.Is(err, vmerr.ErrPermissionDenied) {
+		t.Fatalf("RemoveTokenPair(ZeroZTS, non-admin) ReceiveBlock = %v, want ErrPermissionDenied", err)
+	}
+	adminSend := &nom.AccountBlock{
+		Address:       admin,
+		ToAddress:     types.BridgeContract,
+		TokenStandard: types.ZeroTokenStandard,
+		Amount:        common.ZeroUint256(),
+		Data:          append([]byte(nil), rmZeroZTS...),
+	}
+	if _, err := rmMethod.ReceiveBlock(ctx, adminSend); !errors.Is(err, vmerr.ErrUnknownNetwork) {
+		t.Fatalf("RemoveTokenPair(ZeroZTS, admin, unknown net) ReceiveBlock = %v, want ErrUnknownNetwork", err)
+	}
+	snData, err := ABI().PackMethod("SetNetwork", NetworkClassEVM, uint32(1), "Ethereum", validAddr, `{}`)
+	if err != nil {
+		t.Fatalf("PackMethod SetNetwork: %v", err)
+	}
+	if _, err := execMethod(t, c, ctx, SelectorSetNetwork, &nom.AccountBlock{Address: admin, Data: snData}); err != nil {
+		t.Fatalf("SetNetwork: %v", err)
+	}
+	if _, err := rmMethod.ReceiveBlock(ctx, adminSend); !errors.Is(err, vmerr.ErrTokenNotFound) {
+		t.Fatalf("RemoveTokenPair(ZeroZTS, admin, known net) ReceiveBlock = %v, want ErrTokenNotFound", err)
+	}
+
+	// 4. SetTokenPair MUST continue rejecting ZeroTokenStandard on send admission.
+	setZeroZTS, err := ABI().PackMethod(
+		"SetTokenPair",
+		NetworkClassEVM, uint32(1), types.ZeroTokenStandard, validAddr,
+		true, true, false, common.FromUint64(1), uint32(0), uint32(1), `{}`,
+	)
+	if err != nil {
+		t.Fatalf("PackMethod SetTokenPair(ZeroZTS): %v", err)
+	}
+	if err := setMethod.ValidateSendBlock(&nom.AccountBlock{
+		Address: admin, Amount: common.ZeroUint256(), Data: setZeroZTS,
+	}); !errors.Is(err, vmerr.ErrForbiddenParam) {
+		t.Fatalf("SetTokenPair(ZeroZTS) ValidateSendBlock = %v, want ErrForbiddenParam", err)
+	}
+}

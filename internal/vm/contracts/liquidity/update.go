@@ -84,30 +84,26 @@ func (m *LegacyUpdateMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock *n
 		}
 		epoch := uint64(lastEpoch.LastEpoch)
 		znnAmt, qsrAmt := resolved.LiquidityRewardForEpoch(epoch)
-		if !znnAmt.IsZero() {
-			mintData, err := abi_common.PackTokenMint(types.ZnnTokenStandard, znnAmt, types.LiquidityContract)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, ctx.EmitContractSend(
-				types.TokenContract,
-				types.ZeroTokenStandard,
-				common.ZeroUint256(),
-				mintData,
-			))
+		mintZnn, err := abi_common.PackTokenMint(types.ZnnTokenStandard, znnAmt, types.LiquidityContract)
+		if err != nil {
+			return nil, err
 		}
-		if !qsrAmt.IsZero() {
-			mintData, err := abi_common.PackTokenMint(types.QsrTokenStandard, qsrAmt, types.LiquidityContract)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, ctx.EmitContractSend(
-				types.TokenContract,
-				types.ZeroTokenStandard,
-				common.ZeroUint256(),
-				mintData,
-			))
+		result = append(result, ctx.EmitContractSend(
+			types.TokenContract,
+			types.ZeroTokenStandard,
+			common.ZeroUint256(),
+			mintZnn,
+		))
+		mintQsr, err := abi_common.PackTokenMint(types.QsrTokenStandard, qsrAmt, types.LiquidityContract)
+		if err != nil {
+			return nil, err
 		}
+		result = append(result, ctx.EmitContractSend(
+			types.TokenContract,
+			types.ZeroTokenStandard,
+			common.ZeroUint256(),
+			mintQsr,
+		))
 	}
 	return result, nil
 }
@@ -173,9 +169,21 @@ func (m *UpdateMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock *nom.Acc
 		return nil, err
 	}
 
-	// If halted, mint 100% of epoch ZNN & QSR emission directly to LiquidityContract.
+	// If halted, mint 100% of epoch ZNN & QSR emission directly to LiquidityContract
+	// unconditionally (matching go-zenon liquidity.go:728-752).
 	if li.IsHalted {
-		return emitLiquidityRemainderMints(ctx, totalZnn, totalQsr)
+		mintZnn, err := abi_common.PackTokenMint(types.ZnnTokenStandard, totalZnn, types.LiquidityContract)
+		if err != nil {
+			return nil, err
+		}
+		mintQsr, err := abi_common.PackTokenMint(types.QsrTokenStandard, totalQsr, types.LiquidityContract)
+		if err != nil {
+			return nil, err
+		}
+		return []*nom.AccountBlock{
+			ctx.EmitContractSend(types.TokenContract, types.ZeroTokenStandard, common.ZeroUint256(), mintZnn),
+			ctx.EmitContractSend(types.TokenContract, types.ZeroTokenStandard, common.ZeroUint256(), mintQsr),
+		}, nil
 	}
 
 	var blocks []*nom.AccountBlock

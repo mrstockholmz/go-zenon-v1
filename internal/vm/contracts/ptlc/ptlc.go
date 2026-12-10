@@ -397,6 +397,12 @@ func ReclaimMessageHash(chainID uint64, reclaimPointType uint8, entry *PtlcInfo)
 //   - Secp256k1Point: 32B scalar 0 < k < n matching Compress([k]G) == pointLock;
 //     wrong length / zero / overflow / mismatch all return ErrInvalidPointScalar.
 func VerifyWitness(pointType uint8, pointLock []byte, msg32 [32]byte, witness []byte) error {
+	return VerifyWitnessWithMode(pointType, pointLock, msg32, witness, false)
+}
+
+// VerifyWitnessWithMode verifies witness against (pointType, pointLock, msg32),
+// using BIP-340 mod-N challenge reduction when strictBIP340 is true (#163).
+func VerifyWitnessWithMode(pointType uint8, pointLock []byte, msg32 [32]byte, witness []byte, strictBIP340 bool) error {
 	switch pointType {
 	case PointTypeEd25519:
 		if len(witness) != 64 {
@@ -430,7 +436,13 @@ func VerifyWitness(pointType uint8, pointLock []byte, msg32 [32]byte, witness []
 		if _, _, err := crypto.LiftX(pointLock); err != nil {
 			return vmerr.ErrInvalidPointLock
 		}
-		if !crypto.VerifyBIP340(pointLock, msg32[:], witness) {
+		var valid bool
+		if strictBIP340 {
+			valid = crypto.VerifyBIP340Strict(pointLock, msg32[:], witness)
+		} else {
+			valid = crypto.VerifyBIP340(pointLock, msg32[:], witness)
+		}
+		if !valid {
 			return vmerr.ErrInvalidPointSignature
 		}
 		return nil
@@ -716,7 +728,7 @@ func receiveUnlock(
 
 	chainID := resolveChainID(ctx, fallbackParams, sendBlock)
 	msg32 := UnlockMessageHash(chainID, entry.PointType, id, dest)
-	if err := VerifyWitness(entry.PointType, entry.PointLock, msg32, signature); err != nil {
+	if err := VerifyWitnessWithMode(entry.PointType, entry.PointLock, msg32, signature, abi_common.IsConsensusHardeningEnforced(ctx)); err != nil {
 		return nil, err
 	}
 
@@ -982,7 +994,7 @@ func (m *ReclaimWithSignatureMethod) ReceiveBlock(ctx abi_common.VmContext, send
 
 	chainID := resolveChainID(ctx, m.params, sendBlock)
 	msg32 := ReclaimMessageHash(chainID, reclaimLock.PointType, entry)
-	if err := VerifyWitness(reclaimLock.PointType, reclaimLock.PointLock, msg32, param.Signature); err != nil {
+	if err := VerifyWitnessWithMode(reclaimLock.PointType, reclaimLock.PointLock, msg32, param.Signature, abi_common.IsConsensusHardeningEnforced(ctx)); err != nil {
 		return nil, err
 	}
 

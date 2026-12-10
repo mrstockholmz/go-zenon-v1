@@ -195,7 +195,9 @@ type ProtocolParamsConfig struct {
 // All fields are unexported so a *ProtocolParams can be shared freely across
 // goroutines without locks after construction.
 type ProtocolParams struct {
-	cfg ProtocolParamsConfig
+	cfg                ProtocolParamsConfig
+	sporkAddrBound     bool
+	communityAddrBound bool
 }
 
 // AlphanetParams constructs a fresh immutable *ProtocolParams with exact
@@ -426,7 +428,11 @@ func NewProtocolParams(cfg ProtocolParamsConfig) (*ProtocolParams, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &ProtocolParams{cfg: cfg}, nil
+	return &ProtocolParams{
+		cfg:                cfg,
+		sporkAddrBound:     cfg.SporkAddress != [20]byte{},
+		communityAddrBound: true,
+	}, nil
 }
 
 // Validate enforces structural and mathematical invariants on ProtocolParamsConfig.
@@ -658,8 +664,20 @@ func (p *ProtocolParams) WithGenesis(genesisTimestampSec int64, sporkAddress [20
 	next := p.cfg
 	next.GenesisTimestampSec = genesisTimestampSec
 	next.SporkAddress = sporkAddress
-	return &ProtocolParams{cfg: next}
+	return &ProtocolParams{
+		cfg:                next,
+		sporkAddrBound:     true,
+		communityAddrBound: p.communityAddrBound,
+	}
 }
+
+// HasBoundSporkAddress reports whether SporkAddress was explicitly bound via
+// WithGenesis or a non-zero ProtocolParamsConfig.SporkAddress.
+func (p *ProtocolParams) HasBoundSporkAddress() bool { return p.sporkAddrBound }
+
+// HasBoundCommunitySporkAddress reports whether CommunitySporkAddress was
+// explicitly configured via NewProtocolParams / With.
+func (p *ProtocolParams) HasBoundCommunitySporkAddress() bool { return p.communityAddrBound }
 
 // ChainIdentifier returns the chain ID (1 for Alphanet).
 func (p *ProtocolParams) ChainIdentifier() uint64 { return p.cfg.ChainIdentifier }

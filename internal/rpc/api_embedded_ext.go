@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 
+	"github.com/0x3639/go-zenon-v1/internal/chain"
 	"github.com/0x3639/go-zenon-v1/internal/common"
 	"github.com/0x3639/go-zenon-v1/internal/types"
 	"github.com/0x3639/go-zenon-v1/internal/vm/abi_common"
@@ -18,6 +20,7 @@ import (
 	"github.com/0x3639/go-zenon-v1/internal/vm/contracts/pillar"
 	"github.com/0x3639/go-zenon-v1/internal/vm/contracts/ptlc"
 	"github.com/0x3639/go-zenon-v1/internal/vm/contracts/swap"
+	"github.com/0x3639/go-zenon-v1/internal/vm/contracts/token"
 	"github.com/0x3639/go-zenon-v1/internal/vm/vmerr"
 )
 
@@ -79,7 +82,7 @@ func registerEmbeddedSwapAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.SwapContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.SwapContract)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +119,7 @@ func registerEmbeddedSwapAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.SwapContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.SwapContract)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +173,7 @@ func registerEmbeddedSwapAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PillarContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PillarContract)
 		if err != nil {
 			return nil, err
 		}
@@ -358,7 +361,7 @@ func registerEmbeddedAcceleratorAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.AcceleratorContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.AcceleratorContract)
 		if err != nil {
 			return nil, err
 		}
@@ -401,7 +404,7 @@ func registerEmbeddedAcceleratorAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.AcceleratorContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.AcceleratorContract)
 		if err != nil {
 			return nil, err
 		}
@@ -429,7 +432,7 @@ func registerEmbeddedAcceleratorAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.AcceleratorContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.AcceleratorContract)
 		if err != nil {
 			return nil, err
 		}
@@ -464,7 +467,7 @@ func registerEmbeddedAcceleratorAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.AcceleratorContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.AcceleratorContract)
 		if err != nil {
 			return nil, err
 		}
@@ -494,7 +497,7 @@ func registerEmbeddedAcceleratorAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.AcceleratorContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.AcceleratorContract)
 		if err != nil {
 			return nil, err
 		}
@@ -552,7 +555,7 @@ func registerEmbeddedHTLCAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.HtlcContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.HtlcContract)
 		if err != nil {
 			return nil, err
 		}
@@ -590,7 +593,7 @@ func registerEmbeddedHTLCAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.HtlcContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.HtlcContract)
 		if err != nil {
 			return nil, err
 		}
@@ -636,7 +639,7 @@ func registerEmbeddedPTLCAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PtlcContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PtlcContract)
 		if err != nil {
 			return nil, err
 		}
@@ -673,7 +676,7 @@ func registerEmbeddedPTLCAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PtlcContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PtlcContract)
 		if err != nil {
 			return nil, err
 		}
@@ -682,7 +685,7 @@ func registerEmbeddedPTLCAPI(d *Dispatcher, b *Backend) {
 			return nil, toRPCError(err)
 		}
 		if !ok || rl == nil {
-			return nil, &RPCError{Code: ErrCodeDefault, Message: "ptlc reclaim lock not found"}
+			return nil, toRPCError(vmerr.ErrDataNonExistent)
 		}
 		return rpcPTLCReclaimLock{
 			ID:        rl.Id.String(),
@@ -716,7 +719,7 @@ func querySecurityInfo(b *Backend, contractAddr types.Address) (rpcSecurityInfo,
 		return rpcSecurityInfo{}, err
 	}
 	defer rel()
-	vctx, err := newRPCVmContext(ms, contractAddr, b.params(), b.Consensus)
+	vctx, err := b.contractVmContext(ms, contractAddr)
 	if err != nil {
 		return rpcSecurityInfo{}, err
 	}
@@ -740,28 +743,34 @@ func querySecurityInfo(b *Backend, contractAddr types.Address) (rpcSecurityInfo,
 	}, nil
 }
 
+var (
+	bridgeTimeChallengeMethods    = []string{"NominateGuardians", "ChangeTssECDSAPubKey", "ChangeAdministrator", "SetTokenPair"}
+	liquidityTimeChallengeMethods = []string{"NominateGuardians", "SetTokenTuple", "ChangeAdministrator", "SetAdditionalReward"}
+)
+
 // queryTimeChallengesInfo returns {"count": len, "list": [...]} with PascalCase
-// RPCTimeChallengeInfo entries (P7-10, spec/08 §3.1–§3.2)!
-func queryTimeChallengesInfo(b *Backend, contractAddr types.Address) (RPCTimeChallengeList, error) {
+// RPCTimeChallengeInfo entries in exact go-zenon method order (P7-10, spec/08 §3.1–§3.2)!
+func queryTimeChallengesInfo(b *Backend, contractAddr types.Address, methods []string) (RPCTimeChallengeList, error) {
 	ms, rel, err := requireMomentumStore(b)
 	if err != nil {
 		return RPCTimeChallengeList{}, err
 	}
 	defer rel()
-	vctx, err := newRPCVmContext(ms, contractAddr, b.params(), b.Consensus)
+	vctx, err := b.contractVmContext(ms, contractAddr)
 	if err != nil {
 		return RPCTimeChallengeList{}, err
 	}
-	it, err := vctx.NewStorageIter([]byte{abi_common.PrefixTimeChallengeInfo})
-	if err != nil {
-		return RPCTimeChallengeList{}, err
-	}
-	defer it.Close()
 
-	out := make([]RPCTimeChallengeInfo, 0)
-	for it.First(); it.Valid(); it.Next() {
-		var tc abi_common.TimeChallengeInfo
-		if err := abi_common.CommonABI().UnpackVariable(&tc, "timeChallengeInfo", it.Value()); err != nil {
+	out := make([]RPCTimeChallengeInfo, 0, len(methods))
+	for _, mName := range methods {
+		tc, err := abi_common.GetTimeChallengeInfo(vctx, mName)
+		if errors.Is(err, vmerr.ErrDataNonExistent) {
+			continue
+		}
+		if err != nil {
+			return RPCTimeChallengeList{}, err
+		}
+		if tc == nil || (tc.ChallengeStartHeight == 0 && tc.ParamsHash == types.ZeroHash) {
 			continue
 		}
 		out = append(out, RPCTimeChallengeInfo{
@@ -769,9 +778,6 @@ func queryTimeChallengesInfo(b *Backend, contractAddr types.Address) (RPCTimeCha
 			ParamsHash:           tc.ParamsHash.String(),
 			ChallengeStartHeight: tc.ChallengeStartHeight,
 		})
-	}
-	if err := it.Error(); err != nil {
-		return RPCTimeChallengeList{}, err
 	}
 	return RPCTimeChallengeList{
 		Count: len(out),
@@ -831,16 +837,18 @@ type rpcNetworkInfoList struct {
 }
 
 type rpcWrapTokenRequest struct {
-	NetworkClass           uint32     `json:"networkClass"`
-	ChainID                uint32     `json:"chainId"`
-	ID                     string     `json:"id"`
-	ToAddress              string     `json:"toAddress"`
-	TokenStandard          string     `json:"tokenStandard"`
-	TokenAddress           string     `json:"tokenAddress"`
-	Amount                 AmountJSON `json:"amount"`
-	Fee                    AmountJSON `json:"fee"`
-	Signature              string     `json:"signature"`
-	CreationMomentumHeight uint64     `json:"creationMomentumHeight"`
+	NetworkClass            uint32     `json:"networkClass"`
+	ChainID                 uint32     `json:"chainId"`
+	ID                      string     `json:"id"`
+	ToAddress               string     `json:"toAddress"`
+	TokenStandard           string     `json:"tokenStandard"`
+	TokenAddress            string     `json:"tokenAddress"`
+	Amount                  AmountJSON `json:"amount"`
+	Fee                     AmountJSON `json:"fee"`
+	Signature               string     `json:"signature"`
+	CreationMomentumHeight  uint64     `json:"creationMomentumHeight"`
+	Token                   *RPCToken  `json:"token"`
+	ConfirmationsToFinality uint64     `json:"confirmationsToFinality"`
 }
 
 type rpcWrapTokenRequestList struct {
@@ -861,6 +869,8 @@ type rpcUnwrapTokenRequest struct {
 	Signature                  string     `json:"signature"`
 	Redeemed                   uint8      `json:"redeemed"`
 	Revoked                    uint8      `json:"revoked"`
+	Token                      *RPCToken  `json:"token"`
+	RedeemableIn               uint64     `json:"redeemableIn"`
 }
 
 type rpcUnwrapTokenRequestList struct {
@@ -898,22 +908,110 @@ func toRPCNetworkInfo(ni *bridge.NetworkInfo) rpcNetworkInfo {
 	}
 }
 
-func toRPCWrapRequest(w *bridge.WrapTokenRequest) rpcWrapTokenRequest {
+func countdownFrom(start uint64, delay uint32, height uint64) uint64 {
+	if height >= start {
+		if elapsed := height - start; elapsed < uint64(delay) {
+			return uint64(delay) - elapsed
+		}
+		return 0
+	}
+	behind := start - height
+	if behind > math.MaxUint64-uint64(delay) {
+		return math.MaxUint64
+	}
+	return behind + uint64(delay)
+}
+
+func readBridgeConfirmationsToFinality(vctx abi_common.VmContext) (uint32, error) {
+	oi, err := bridge.GetOrchestratorInfo(vctx)
+	if errors.Is(err, vmerr.ErrDataNonExistent) || (err == nil && oi == nil) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return oi.ConfirmationsToFinality, nil
+}
+
+func resolveBridgeTokenContext(b *Backend, ms *chain.MomentumStore, vctx abi_common.VmContext) (abi_common.VmContext, error) {
+	if b != nil {
+		return b.contractVmContext(ms, types.TokenContract)
+	}
+	if ms == nil && vctx != nil {
+		ms = vctx.GetMomentumStore()
+	}
+	var params *common.ProtocolParams
+	var cons = (Backend{}).Consensus
+	if vctx != nil {
+		params = vctx.Params()
+		cons = vctx.EpochStatsProvider()
+	}
+	if params == nil {
+		params = common.AlphanetParams()
+	}
+	return newRPCVmContext(ms, types.TokenContract, params, cons)
+}
+
+func lookupBridgeTokenCached(tokCtx abi_common.VmContext, cache map[types.ZenonTokenStandard]*RPCToken, seen map[types.ZenonTokenStandard]bool, zts types.ZenonTokenStandard) (*RPCToken, error) {
+	if seen[zts] {
+		return cache[zts], nil
+	}
+	ti, err := token.GetTokenInfo(tokCtx, zts)
+	if errors.Is(err, vmerr.ErrDataNonExistent) {
+		seen[zts] = true
+		cache[zts] = nil
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out *RPCToken
+	if ti != nil {
+		out = toRPCToken(ti)
+	}
+	seen[zts] = true
+	cache[zts] = out
+	return out, nil
+}
+
+func checkActiveBridgePair(vctx abi_common.VmContext, netClass, chainID uint32, tokenAddr string) (*bridge.TokenPair, error) {
+	ni, err := bridge.GetNetworkInfo(vctx, netClass, chainID)
+	if errors.Is(err, vmerr.ErrDataNonExistent) || errors.Is(err, vmerr.ErrUnknownNetwork) {
+		return nil, vmerr.ErrUnknownNetwork
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ni == nil {
+		return nil, vmerr.ErrUnknownNetwork
+	}
+	for i := range ni.TokenPairs {
+		if ni.TokenPairs[i].TokenAddress == tokenAddr {
+			cp := ni.TokenPairs[i]
+			return &cp, nil
+		}
+	}
+	return nil, vmerr.ErrTokenNotFound
+}
+
+func toRPCWrapRequest(w *bridge.WrapTokenRequest, tok *RPCToken, confirmationsToFinality uint64) rpcWrapTokenRequest {
 	return rpcWrapTokenRequest{
-		NetworkClass:           w.NetworkClass,
-		ChainID:                w.ChainId,
-		ID:                     w.Id.String(),
-		ToAddress:              w.ToAddress,
-		TokenStandard:          w.TokenStandard.String(),
-		TokenAddress:           w.TokenAddress,
-		Amount:                 AmountJSON(w.Amount),
-		Fee:                    AmountJSON(w.Fee),
-		Signature:              w.Signature,
-		CreationMomentumHeight: w.CreationMomentumHeight,
+		NetworkClass:            w.NetworkClass,
+		ChainID:                 w.ChainId,
+		ID:                      w.Id.String(),
+		ToAddress:               w.ToAddress,
+		TokenStandard:           w.TokenStandard.String(),
+		TokenAddress:            w.TokenAddress,
+		Amount:                  AmountJSON(w.Amount),
+		Fee:                     AmountJSON(w.Fee),
+		Signature:               w.Signature,
+		CreationMomentumHeight:  w.CreationMomentumHeight,
+		Token:                   tok,
+		ConfirmationsToFinality: confirmationsToFinality,
 	}
 }
 
-func toRPCUnwrapRequest(u *bridge.UnwrapTokenRequest) rpcUnwrapTokenRequest {
+func toRPCUnwrapRequest(u *bridge.UnwrapTokenRequest, tok *RPCToken, redeemableIn uint64) rpcUnwrapTokenRequest {
 	return rpcUnwrapTokenRequest{
 		RegistrationMomentumHeight: u.RegistrationMomentumHeight,
 		NetworkClass:               u.NetworkClass,
@@ -927,7 +1025,39 @@ func toRPCUnwrapRequest(u *bridge.UnwrapTokenRequest) rpcUnwrapTokenRequest {
 		Signature:                  u.Signature,
 		Redeemed:                   u.Redeemed,
 		Revoked:                    u.Revoked,
+		Token:                      tok,
+		RedeemableIn:               redeemableIn,
 	}
+}
+
+func enrichWrapRequests(b *Backend, ms *chain.MomentumStore, vctx abi_common.VmContext, raw []*bridge.WrapTokenRequest) ([]rpcWrapTokenRequest, error) {
+	var frontierH uint64
+	if f := vctx.FrontierMomentum(); f != nil {
+		frontierH = f.Height
+	}
+	ctf, err := readBridgeConfirmationsToFinality(vctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return []rpcWrapTokenRequest{}, nil
+	}
+	tokCtx, err := resolveBridgeTokenContext(b, ms, vctx)
+	if err != nil {
+		return nil, err
+	}
+	tokCache := make(map[types.ZenonTokenStandard]*RPCToken, 4)
+	tokSeen := make(map[types.ZenonTokenStandard]bool, 4)
+	out := make([]rpcWrapTokenRequest, 0, len(raw))
+	for _, r := range raw {
+		tok, err := lookupBridgeTokenCached(tokCtx, tokCache, tokSeen, r.TokenStandard)
+		if err != nil {
+			return nil, err
+		}
+		rem := countdownFrom(r.CreationMomentumHeight, ctf, frontierH)
+		out = append(out, toRPCWrapRequest(r, tok, rem))
+	}
+	return out, nil
 }
 
 // listAllBridgeNetworks lists every [0x05] network. ctx is polled before
@@ -980,7 +1110,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1019,7 +1149,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1041,7 +1171,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 		if _, err := decodeParams(raw, 0, 0); err != nil {
 			return nil, err
 		}
-		return queryTimeChallengesInfo(b, types.BridgeContract)
+		return queryTimeChallengesInfo(b, types.BridgeContract, bridgeTimeChallengeMethods)
 	})
 
 	// 5. embedded.bridge.getNetworkInfo([class, chainId]) -> tokenPairs: null if unknown!
@@ -1063,7 +1193,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1096,7 +1226,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1123,7 +1253,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1132,9 +1262,13 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, toRPCError(err)
 		}
 		if req == nil {
-			return nil, &RPCError{Code: ErrCodeDefault, Message: "wrap token request not found"}
+			return nil, toRPCError(vmerr.ErrDataNonExistent)
 		}
-		return toRPCWrapRequest(req), nil
+		enriched, err := enrichWrapRequests(b, ms, vctx, []*bridge.WrapTokenRequest{req})
+		if err != nil {
+			return nil, err
+		}
+		return enriched[0], nil
 	})
 
 	// 8. embedded.bridge.getAllWrapTokenRequests([pIdx, pSize])
@@ -1154,11 +1288,11 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
-		page, count, err := scanWrapRequestPage(ctx, vctx, nil, nil, pIdx, pSize)
+		page, count, err := scanWrapRequestPage(ctx, b, ms, vctx, nil, nil, pIdx, pSize)
 		if err != nil {
 			return nil, err
 		}
@@ -1166,9 +1300,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 	})
 
 	// 9. embedded.bridge.getAllWrapTokenRequestsByToAddress([toAddr, pIdx, pSize])
-	//    Exact (case-sensitive) toAddress match; "" matches only requests whose
-	//    stored toAddress is "". LUP-194: streamed in storage order, keeping only
-	//    the page; values not containing a non-empty toAddress skip decoding.
+	//    go-zenon parity (#95): toAddr is lowercased; empty toAddr matches all requests.
 	d.RegisterMethod("embedded.bridge.getAllWrapTokenRequestsByToAddress", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams(raw, 3, 3)
 		if err != nil {
@@ -1182,23 +1314,25 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, err
 		}
+		toAddr = strings.ToLower(toAddr)
 		ms, rel, err := requireMomentumStore(b)
 		if err != nil {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
 		var candidate func([]byte) bool
+		var match func(*bridge.WrapTokenRequest) bool
 		if toAddr != "" {
 			candidate = containsBytes([]byte(toAddr))
+			match = func(r *bridge.WrapTokenRequest) bool {
+				return r.ToAddress == toAddr
+			}
 		}
-		match := func(r *bridge.WrapTokenRequest) bool {
-			return r.ToAddress == toAddr
-		}
-		page, count, err := scanWrapRequestPage(ctx, vctx, candidate, match, pIdx, pSize)
+		page, count, err := scanWrapRequestPage(ctx, b, ms, vctx, candidate, match, pIdx, pSize)
 		if err != nil {
 			return nil, err
 		}
@@ -1206,7 +1340,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 	})
 
 	// 10. embedded.bridge.getAllWrapTokenRequestsByToAddressNetworkClassAndChainId([toAddr, class, chainId, pIdx, pSize])
-	//    Same toAddress semantics as #9 plus exact networkClass/chainId match.
+	//    go-zenon parity (#95): toAddr is lowercased; empty toAddr matches every request on (class, chainId).
 	d.RegisterMethod("embedded.bridge.getAllWrapTokenRequestsByToAddressNetworkClassAndChainId", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams(raw, 5, 5)
 		if err != nil {
@@ -1228,12 +1362,13 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, err
 		}
+		toAddr = strings.ToLower(toAddr)
 		ms, rel, err := requireMomentumStore(b)
 		if err != nil {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1242,9 +1377,9 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			candidate = containsBytes([]byte(toAddr))
 		}
 		match := func(r *bridge.WrapTokenRequest) bool {
-			return r.ToAddress == toAddr && r.NetworkClass == netClass && r.ChainId == chainID
+			return r.NetworkClass == netClass && r.ChainId == chainID && (toAddr == "" || r.ToAddress == toAddr)
 		}
-		page, count, err := scanWrapRequestPage(ctx, vctx, candidate, match, pIdx, pSize)
+		page, count, err := scanWrapRequestPage(ctx, b, ms, vctx, candidate, match, pIdx, pSize)
 		if err != nil {
 			return nil, err
 		}
@@ -1252,9 +1387,6 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 	})
 
 	// 11. embedded.bridge.getAllUnsignedWrapTokenRequests([pIdx, pSize]) -> OLDEST-FIRST (spec/08 §3.2)!
-	//     LUP-194: every request is decoded (the signature is only known after
-	//     decoding) but at most max(4096, pSize) are retained at once, whatever
-	//     pIdx is (selectSortedPage).
 	d.RegisterMethod("embedded.bridge.getAllUnsignedWrapTokenRequests", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams(raw, 2, 2)
 		if err != nil {
@@ -1269,13 +1401,11 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
-		// Mandatory spec/08 §3.2 order: OLDEST-FIRST (ascending CreationMomentumHeight,
-		// then ascending id) — see compareUnsignedWrapEntries.
-		page, count, err := scanUnsignedWrapRequestPage(ctx, vctx, pIdx, pSize)
+		page, count, err := scanUnsignedWrapRequestPage(ctx, b, ms, vctx, pIdx, pSize)
 		if err != nil {
 			return nil, err
 		}
@@ -1301,7 +1431,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1310,16 +1440,31 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, toRPCError(err)
 		}
 		if req == nil {
-			return nil, &RPCError{Code: ErrCodeDefault, Message: "unwrap token request not found"}
+			return nil, toRPCError(vmerr.ErrDataNonExistent)
 		}
-		return toRPCUnwrapRequest(req), nil
+		pair, err := checkActiveBridgePair(vctx, req.NetworkClass, req.ChainId, req.TokenAddress)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		tokCtx, err := resolveBridgeTokenContext(b, ms, vctx)
+		if err != nil {
+			return nil, err
+		}
+		tokCache := make(map[types.ZenonTokenStandard]*RPCToken, 1)
+		tokSeen := make(map[types.ZenonTokenStandard]bool, 1)
+		tok, err := lookupBridgeTokenCached(tokCtx, tokCache, tokSeen, req.TokenStandard)
+		if err != nil {
+			return nil, err
+		}
+		var frontierH uint64
+		if f := vctx.FrontierMomentum(); f != nil {
+			frontierH = f.Height
+		}
+		rem := countdownFrom(req.RegistrationMomentumHeight, pair.RedeemDelay, frontierH)
+		return toRPCUnwrapRequest(req, tok, rem), nil
 	})
 
 	// 13. embedded.bridge.getAllUnwrapTokenRequests([pIdx, pSize])
-	//     Newest registration height first, then ascending txHash, then logIndex.
-	//     LUP-194: every entry is decoded (height lives in the value) but at
-	//     most max(4096, pSize) are retained at once, whatever pIdx is
-	//     (selectSortedPage).
 	d.RegisterMethod("embedded.bridge.getAllUnwrapTokenRequests", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams(raw, 2, 2)
 		if err != nil {
@@ -1334,11 +1479,11 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
-		page, count, err := scanUnwrapRequestPage(ctx, vctx, nil, nil, pIdx, pSize)
+		page, count, err := scanUnwrapRequestPage(ctx, b, ms, vctx, nil, nil, pIdx, pSize)
 		if err != nil {
 			return nil, err
 		}
@@ -1346,8 +1491,8 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 	})
 
 	// 14. embedded.bridge.getAllUnwrapTokenRequestsByToAddress([toAddr, pIdx, pSize])
-	//     P7-32: non-address string ("", "nonsense") returns empty list {"count":0,"list":[]}.
-	//     LUP-194: values not containing the 20 address bytes skip decoding.
+	//     go-zenon parity (#95): empty toAddr matches every active unwrap request;
+	//     unparseable non-empty toAddr still scans storage (returning empty list if valid).
 	d.RegisterMethod("embedded.bridge.getAllUnwrapTokenRequestsByToAddress", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		params, err := decodeParams(raw, 3, 3)
 		if err != nil {
@@ -1361,27 +1506,30 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, err
 		}
-		if toAddrStr == "" {
-			return rpcUnwrapTokenRequestList{Count: 0, List: []rpcUnwrapTokenRequest{}}, nil
-		}
-		toAddr, parseErr := types.ParseAddress(toAddrStr)
-		if parseErr != nil {
-			return rpcUnwrapTokenRequestList{Count: 0, List: []rpcUnwrapTokenRequest{}}, nil
-		}
 		ms, rel, err := requireMomentumStore(b)
 		if err != nil {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
-		target := toAddr.String()
-		match := func(r *bridge.UnwrapTokenRequest) bool {
-			return r.ToAddress.String() == target
+		if toAddrStr == "" {
+			page, count, err := scanUnwrapRequestPage(ctx, b, ms, vctx, nil, nil, pIdx, pSize)
+			if err != nil {
+				return nil, err
+			}
+			return rpcUnwrapTokenRequestList{Count: count, List: page}, nil
 		}
-		page, count, err := scanUnwrapRequestPage(ctx, vctx, containsBytes(toAddr[:]), match, pIdx, pSize)
+		var candidate func([]byte) bool
+		if toAddr, parseErr := types.ParseAddress(toAddrStr); parseErr == nil {
+			candidate = containsBytes(toAddr[:])
+		}
+		match := func(r *bridge.UnwrapTokenRequest) bool {
+			return r.ToAddress.String() == toAddrStr
+		}
+		page, count, err := scanUnwrapRequestPage(ctx, b, ms, vctx, candidate, match, pIdx, pSize)
 		if err != nil {
 			return nil, err
 		}
@@ -1403,7 +1551,7 @@ func registerEmbeddedBridgeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.BridgeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.BridgeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1445,13 +1593,14 @@ type rpcLiquidityInfo struct {
 }
 
 type rpcLiquidityStakeEntry struct {
-	Amount              AmountJSON `json:"amount"`
-	TokenStandard       string     `json:"tokenStandard"`
-	WeightedAmount      AmountJSON `json:"weightedAmount"`
-	StartTimestamp      int64      `json:"startTimestamp"`
-	ExpirationTimestamp int64      `json:"expirationTimestamp"`
-	Address             string     `json:"address"`
-	ID                  string     `json:"id"`
+	Amount         AmountJSON `json:"amount"`
+	TokenStandard  string     `json:"tokenStandard"`
+	WeightedAmount AmountJSON `json:"weightedAmount"`
+	StartTime      int64      `json:"startTime"`
+	RevokeTime     int64      `json:"revokeTime"`
+	ExpirationTime int64      `json:"expirationTime"`
+	StakeAddress   string     `json:"stakeAddress"`
+	ID             string     `json:"id"`
 }
 
 type rpcLiquidityStakeEntryList struct {
@@ -1474,7 +1623,7 @@ func registerEmbeddedLiquidityAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.LiquidityContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.LiquidityContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1527,7 +1676,7 @@ func registerEmbeddedLiquidityAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.LiquidityContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.LiquidityContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1545,15 +1694,25 @@ func registerEmbeddedLiquidityAPI(d *Dispatcher, b *Backend) {
 			totalAmt, _ = totalAmt.Add(e.Amount)
 			totalWeighted, _ = totalWeighted.Add(e.WeightedAmount)
 			filtered = append(filtered, rpcLiquidityStakeEntry{
-				Amount:              AmountJSON(e.Amount),
-				TokenStandard:       e.TokenStandard.String(),
-				WeightedAmount:      AmountJSON(e.WeightedAmount),
-				StartTimestamp:      e.StartTime,
-				ExpirationTimestamp: e.ExpirationTime,
-				Address:             e.StakeAddress.String(),
-				ID:                  e.Id.String(),
+				Amount:         AmountJSON(e.Amount),
+				TokenStandard:  e.TokenStandard.String(),
+				WeightedAmount: AmountJSON(e.WeightedAmount),
+				StartTime:      e.StartTime,
+				RevokeTime:     e.RevokeTime,
+				ExpirationTime: e.ExpirationTime,
+				StakeAddress:   e.StakeAddress.String(),
+				ID:             e.Id.String(),
 			})
 		}
+		slices.SortFunc(filtered, func(a, b rpcLiquidityStakeEntry) int {
+			if a.ExpirationTime < b.ExpirationTime {
+				return -1
+			}
+			if a.ExpirationTime > b.ExpirationTime {
+				return 1
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
 		page, _ := paginateSlice(filtered, pIdx, pSize)
 		return rpcLiquidityStakeEntryList{
 			TotalAmount:         AmountJSON(totalAmt),
@@ -1598,6 +1757,6 @@ func registerEmbeddedLiquidityAPI(d *Dispatcher, b *Backend) {
 		if _, err := decodeParams(raw, 0, 0); err != nil {
 			return nil, err
 		}
-		return queryTimeChallengesInfo(b, types.LiquidityContract)
+		return queryTimeChallengesInfo(b, types.LiquidityContract, liquidityTimeChallengeMethods)
 	})
 }

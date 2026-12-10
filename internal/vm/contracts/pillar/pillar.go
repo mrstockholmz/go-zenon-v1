@@ -853,7 +853,7 @@ func (m *RegisterLegacyMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock 
 	if err != nil {
 		return nil, err
 	}
-	if legacyEntry == nil || legacyEntry.PillarCount == 0 {
+	if legacyEntry == nil || (abi_common.IsConsensusHardeningEnforced(ctx) && legacyEntry.PillarCount == 0) {
 		return nil, vmerr.ErrNotEnoughSlots
 	}
 
@@ -971,7 +971,7 @@ func (m *RevokeMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock *nom.Acc
 		return nil, vmerr.RevokeNotDue
 	}
 
-	refundAmt := info.Amount
+	refundAmt := abi_common.ResolveParams(params).Config().PillarRegisterZnnAmount
 	info.RevokeTime = now
 	info.Amount = common.ZeroUint256()
 	// Leaves [0x02] producingPillarName and [0x04] delegationInfo untouched (spec/06 §3.2 #3).

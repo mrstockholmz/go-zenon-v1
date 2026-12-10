@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"strings"
 	"sync"
@@ -53,7 +54,7 @@ func queryDepositedQsr(b *Backend, contractAddr types.Address, addr types.Addres
 		return AmountJSON(common.ZeroUint256()), err
 	}
 	defer rel()
-	vctx, err := newRPCVmContext(ms, contractAddr, b.params(), b.Consensus)
+	vctx, err := b.contractVmContext(ms, contractAddr)
 	if err != nil {
 		return AmountJSON(common.ZeroUint256()), err
 	}
@@ -70,7 +71,7 @@ func queryUncollectedReward(b *Backend, contractAddr types.Address, addr types.A
 		return rpcUncollectedReward{}, err
 	}
 	defer rel()
-	vctx, err := newRPCVmContext(ms, contractAddr, b.params(), b.Consensus)
+	vctx, err := b.contractVmContext(ms, contractAddr)
 	if err != nil {
 		return rpcUncollectedReward{}, err
 	}
@@ -85,10 +86,12 @@ func queryUncollectedReward(b *Backend, contractAddr types.Address, addr types.A
 	}, nil
 }
 
-// queryRewardHistoryByPage serves the four getFrontierRewardByPage endpoints.
-// It scans every reward history record of addr, so ctx is checked before the
-// view is acquired and before each record so that a canceled or timed-out
-// request stops early. Its count and paging semantics are unchanged here.
+// queryRewardHistoryByPage serves the four getFrontierRewardByPage endpoints
+// with exact go-zenon getFrontierRewardByPage semantics (#92):
+//   - Count is lastEpochUpdate.LastEpoch + 1 (0 before any epoch update).
+//   - Starting at epoch = LastEpoch - int64(pageIndex)*int64(pageSize), walks
+//     down at most pageSize epochs >= 0 via exact-key point lookups (zero-filling
+//     epochs with no stored reward record).
 func queryRewardHistoryByPage(ctx context.Context, b *Backend, contractAddr types.Address, addr types.Address, pageIndex, pageSize uint32) (rpcRewardHistoryList, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return rpcRewardHistoryList{}, ctx.Err()
@@ -103,55 +106,42 @@ func queryRewardHistoryByPage(ctx context.Context, b *Backend, contractAddr type
 		return rpcRewardHistoryList{}, err
 	}
 
-	var prefix [1 + types.AddressSize]byte
-	prefix[0] = abi_common.PrefixRewardDepositHistory
-	copy(prefix[1:], addr[:])
-
-	it, err := vctx.NewStorageIter(prefix[:])
+	le, err := abi_common.GetLastEpochUpdate(vctx)
 	if err != nil {
 		return rpcRewardHistoryList{}, err
 	}
-	defer it.Close()
-
-	var all []rpcRewardHistoryEntry
-	for it.First(); it.Valid(); it.Next() {
+	epoch := int64(-1)
+	if le.LastEpoch >= 0 {
+		epoch = le.LastEpoch - int64(pageIndex)*int64(pageSize)
+	}
+	n := 0
+	if epoch >= 0 {
+		n = int(pageSize)
+		if epoch < int64(pageSize) {
+			n = int(epoch) + 1
+		}
+	}
+	out := rpcRewardHistoryList{
+		Count: le.LastEpoch + 1,
+		List:  make([]rpcRewardHistoryEntry, 0, n),
+	}
+	for remaining := pageSize; remaining > 0 && epoch >= 0; remaining-- {
 		if ctx != nil && ctx.Err() != nil {
 			return rpcRewardHistoryList{}, ctx.Err()
 		}
-		key := it.Key()
-		if len(key) < 1+types.AddressSize+8 {
-			continue
+		e := uint64(epoch)
+		rec, err := abi_common.GetRewardDepositHistory(vctx, addr, e)
+		if err != nil {
+			return rpcRewardHistoryList{}, err
 		}
-		// CRITICAL: epoch is stored little-endian in [0x84]||addr||le_u64(epoch)!
-		epoch := binary.LittleEndian.Uint64(key[len(key)-8:])
-		var rec abi_common.RewardDepositHistory
-		if err := abi_common.CommonABI().UnpackVariable(&rec, "rewardDepositHistory", it.Value()); err != nil {
-			continue
-		}
-		all = append(all, rpcRewardHistoryEntry{
-			Epoch:     epoch,
+		out.List = append(out.List, rpcRewardHistoryEntry{
+			Epoch:     e,
 			ZnnAmount: AmountJSON(rec.Znn),
 			QsrAmount: AmountJSON(rec.Qsr),
 		})
+		epoch--
 	}
-	if err := it.Error(); err != nil {
-		return rpcRewardHistoryList{}, err
-	}
-	// Newest epoch first.
-	slices.SortFunc(all, func(a, b rpcRewardHistoryEntry) int {
-		if a.Epoch > b.Epoch {
-			return -1
-		}
-		if a.Epoch < b.Epoch {
-			return 1
-		}
-		return 0
-	})
-	page, _ := paginateSlice(all, pageIndex, pageSize)
-	return rpcRewardHistoryList{
-		Count: int64(len(all)),
-		List:  page,
-	}, nil
+	return out, nil
 }
 
 // pillarEpochHistoryPage serves one page of embedded.pillar.getPillarEpochHistory
@@ -354,7 +344,7 @@ func (c *pillarRankingCache) get(b *Backend, ms *chain.MomentumStore) ([]rpcPill
 	if err != nil {
 		return nil, err
 	}
-	if hh.Height == 0 || hh.Hash == types.ZeroHash {
+	if hh.Height == 0 || hh.Hash == types.ZeroHash || (b != nil && b.AccountPool != nil && b.AccountPool.HasUncommittedBlocks(types.PillarContract)) {
 		return computeAllPillarsRanked(b, ms)
 	}
 
@@ -389,7 +379,7 @@ func (c *pillarRankingCache) get(b *Backend, ms *chain.MomentumStore) ([]rpcPill
 }
 
 func computeAllPillarsRanked(b *Backend, ms *chain.MomentumStore) ([]rpcPillarInfo, error) {
-	vctx, err := newRPCVmContext(ms, types.PillarContract, b.params(), b.Consensus)
+	vctx, err := b.contractVmContext(ms, types.PillarContract)
 	if err != nil {
 		return nil, err
 	}
@@ -534,7 +524,7 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PillarContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PillarContract)
 		if err != nil {
 			return nil, err
 		}
@@ -588,6 +578,9 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, err
 		}
+		if len(all) > int(MaxPageSize) {
+			all = all[:MaxPageSize]
+		}
 		ownerStr := owner.String()
 		out := make([]rpcPillarInfo, 0)
 		for _, p := range all {
@@ -616,6 +609,9 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, err
 		}
+		if len(all) > int(MaxPageSize) {
+			all = all[:MaxPageSize]
+		}
 		for i := range all {
 			if all[i].Name == name {
 				cp := all[i]
@@ -639,7 +635,7 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PillarContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PillarContract)
 		if err != nil {
 			return nil, err
 		}
@@ -667,7 +663,7 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PillarContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PillarContract)
 		if err != nil {
 			return nil, err
 		}
@@ -681,7 +677,7 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 		if name == "" {
 			return nil, nil
 		}
-		var status uint8
+		status := uint8(2)
 		if pi, err := pillar.GetPillarInfo(vctx, name); err == nil && pi != nil && pi.IsActive() {
 			status = 1
 		}
@@ -798,12 +794,6 @@ func registerEmbeddedPillarAPI(d *Dispatcher, b *Backend) {
 		if err := it.Error(); err != nil {
 			return nil, err
 		}
-		slices.SortFunc(all, func(a, b rpcPillarEpochHistory) int {
-			if cmp := common.Uint256(b.Weight).Cmp(common.Uint256(a.Weight)); cmp != 0 {
-				return cmp
-			}
-			return strings.Compare(a.Name, b.Name)
-		})
 		page, _ := paginateSlice(all, pIdx, pSize)
 		return rpcPillarEpochHistoryList{
 			Count: int64(len(all)),
@@ -990,7 +980,7 @@ func registerEmbeddedPlasmaAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PlasmaContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PlasmaContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1108,7 +1098,11 @@ func registerEmbeddedPlasmaAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, toRPCError(err)
 		}
-		isDP := ms.IsSporkActive(types.DynamicPlasmaSpork)
+		cfg := b.params().Config()
+		sporkEnforced := ms.IsSporkActive(types.Hash(cfg.DynamicPlasmaSporkID))
+		f := vctx.FrontierMomentum()
+		dynamicPlasmaActive := sporkEnforced && f != nil && f.Version >= cfg.MomentumVersionV2
+
 		fusedQsr, err := plasma.GetFusedAmount(vctx, addr)
 		if err != nil {
 			return nil, err
@@ -1117,40 +1111,51 @@ func registerEmbeddedPlasmaAPI(d *Dispatcher, b *Backend) {
 		if err != nil {
 			return nil, err
 		}
-		availPlasma := pow.AvailableFusionPlasma(fusedQsr, usedSinceFrontier, isDP)
+		availPlasma := pow.AvailableFusionPlasma(fusedQsr, usedSinceFrontier, sporkEnforced)
 
-		pF, pW := pow.MinResourcePrice, pow.MinResourcePrice
-		if f := vctx.FrontierMomentum(); f != nil {
-			pF, pW = pow.ActivePrices(f.Version, f.NextFusionPrice, f.NextWorkPrice)
-		}
-		if pF < pow.MinResourcePrice {
-			pF = pow.MinResourcePrice
-		}
-		if pW < pow.MinResourcePrice {
-			pW = pow.MinResourcePrice
-		}
-
-		// Compute requiredFusedPlasma (scaled by pF/1000 under Dynamic Plasma)
-		// and requiredDifficulty for any remaining plasma gap using exact
-		// overflow-safe Uint256 arithmetic (saturating at math.MaxUint64).
 		reqFused := basePlasma
-		if isDP {
-			reqFused = ceilMulDivSat(basePlasma, pF, pow.MinResourcePrice)
+		if dynamicPlasmaActive {
+			reqFusedBig := new(big.Int).Mul(new(big.Int).SetUint64(basePlasma), new(big.Int).SetUint64(f.NextFusionPrice))
+			reqFusedBig.Add(reqFusedBig, new(big.Int).SetUint64(pow.PriceScaleFactor-1))
+			reqFusedBig.Div(reqFusedBig, new(big.Int).SetUint64(pow.PriceScaleFactor))
+			if !reqFusedBig.IsUint64() {
+				return nil, toRPCError(vmerr.ErrForbiddenParam)
+			}
+			reqFused = reqFusedBig.Uint64()
 		}
+
 		var reqDiff uint64
 		if availPlasma < reqFused {
-			if isDP {
-				baseCovered := floorMulDivSat(availPlasma, pow.MinResourcePrice, pF)
-				var remBase uint64
-				if basePlasma > baseCovered {
-					remBase = basePlasma - baseCovered
+			var reqWorkPlasma uint64
+			if dynamicPlasmaActive {
+				var effectivePlasma uint64
+				if f.NextFusionPrice > 0 {
+					effBig := new(big.Int).Mul(new(big.Int).SetUint64(availPlasma), new(big.Int).SetUint64(pow.PriceScaleFactor))
+					effBig.Div(effBig, new(big.Int).SetUint64(f.NextFusionPrice))
+					if effBig.IsUint64() {
+						effectivePlasma = effBig.Uint64()
+					} else {
+						effectivePlasma = math.MaxUint64
+					}
 				}
-				reqWorkPlasma := ceilMulDivSat(remBase, pW, pow.MinResourcePrice)
-				reqDiff = ceilMulDivSat(reqWorkPlasma, pow.PoWDifficultyPerPlasma, 1)
+				var remBase uint64
+				if basePlasma > effectivePlasma {
+					remBase = basePlasma - effectivePlasma
+				}
+				workBig := new(big.Int).Mul(new(big.Int).SetUint64(remBase), new(big.Int).SetUint64(f.NextWorkPrice))
+				workBig.Add(workBig, new(big.Int).SetUint64(pow.PriceScaleFactor-1))
+				workBig.Div(workBig, new(big.Int).SetUint64(pow.PriceScaleFactor))
+				if !workBig.IsUint64() {
+					return nil, toRPCError(vmerr.ErrForbiddenParam)
+				}
+				reqWorkPlasma = workBig.Uint64()
 			} else {
-				gap := reqFused - availPlasma
-				reqDiff = ceilMulDivSat(gap, pow.PoWDifficultyPerPlasma, 1)
+				reqWorkPlasma = basePlasma - availPlasma
 			}
+			if reqWorkPlasma > pow.MaxPoWPlasmaForAccountBlock(sporkEnforced) {
+				return nil, toRPCError(vmerr.ErrForbiddenParam)
+			}
+			reqDiff = reqWorkPlasma * pow.PoWDifficultyPerPlasma
 		}
 		return rpcGetRequiredPoWResponse{
 			AvailablePlasma:     availPlasma,
@@ -1170,7 +1175,7 @@ func registerEmbeddedPlasmaAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.PlasmaContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.PlasmaContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1234,7 +1239,7 @@ func registerEmbeddedSentinelAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.SentinelContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.SentinelContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1270,7 +1275,7 @@ func registerEmbeddedSentinelAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.SentinelContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.SentinelContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1405,7 +1410,7 @@ func registerEmbeddedStakeAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.StakeContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.StakeContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1431,6 +1436,15 @@ func registerEmbeddedStakeAPI(d *Dispatcher, b *Backend) {
 				ID:                  e.Id.String(),
 			})
 		}
+		slices.SortFunc(filtered, func(a, b rpcStakeEntry) int {
+			if a.ExpirationTimestamp < b.ExpirationTimestamp {
+				return -1
+			}
+			if a.ExpirationTimestamp > b.ExpirationTimestamp {
+				return 1
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
 		page, _ := paginateSlice(filtered, pIdx, pSize)
 		return rpcStakeEntryList{
 			TotalAmount:         AmountJSON(totalAmt),
@@ -1451,7 +1465,7 @@ type rpcTokenList struct {
 }
 
 func listAllTokens(b *Backend, ms *chain.MomentumStore) ([]*RPCToken, error) {
-	vctx, err := newRPCVmContext(ms, types.TokenContract, b.params(), b.Consensus)
+	vctx, err := b.contractVmContext(ms, types.TokenContract)
 	if err != nil {
 		return nil, err
 	}
@@ -1554,7 +1568,7 @@ func registerEmbeddedTokenAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.TokenContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.TokenContract)
 		if err != nil {
 			return nil, err
 		}
@@ -1606,7 +1620,7 @@ func registerEmbeddedSporkAPI(d *Dispatcher, b *Backend) {
 			return nil, err
 		}
 		defer rel()
-		vctx, err := newRPCVmContext(ms, types.SporkContract, b.params(), b.Consensus)
+		vctx, err := b.contractVmContext(ms, types.SporkContract)
 		if err != nil {
 			return nil, err
 		}

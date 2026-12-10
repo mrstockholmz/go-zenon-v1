@@ -674,7 +674,15 @@ func (cu *ContractUpdater) contractNeedsUpdate(
 		minGap = abi_common.UpdateMinMomentumHeightDiff
 	}
 
-	lastUpdateHeight, err := readContractLastUpdateHeight(frontierStore, target)
+	var lastUpdateHeight uint64
+	var err error
+	if cu.ap != nil {
+		as, releaseAS := cu.ap.GetFrontierAccountStore(target)
+		lastUpdateHeight, err = readAccountLastUpdateHeight(as)
+		releaseAS()
+	} else {
+		lastUpdateHeight, err = readContractLastUpdateHeight(frontierStore, target)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -709,7 +717,7 @@ func (cu *ContractUpdater) buildAndSubmitUpdate(
 		MomentumAcknowledged: frontierMom.Identifier(),
 		Address:              cu.coinbase.Address,
 		ToAddress:            target,
-		TokenStandard:        types.ZnnTokenStandard,
+		TokenStandard:        types.ZeroTokenStandard,
 		Amount:               common.ZeroUint256(),
 		Data:                 abi_common.PackUpdate(),
 		FusedPlasma:          fusedPlasma,
@@ -760,8 +768,15 @@ func readBeneficiaryFusedQsr(ms *chain.MomentumStore, beneficiary types.Address)
 }
 
 func readContractLastUpdateHeight(ms *chain.MomentumStore, contract types.Address) (uint64, error) {
+	return readAccountLastUpdateHeight(ms.GetAccountStore(contract))
+}
+
+func readAccountLastUpdateHeight(as *chain.AccountStore) (uint64, error) {
+	if as == nil {
+		return 0, nil
+	}
 	k := abi_common.LastUpdateKey()
-	raw, ok, err := ms.GetAccountStore(contract).GetStorage(k[:])
+	raw, ok, err := as.GetStorage(k[:])
 	if err != nil || !ok || len(raw) == 0 {
 		return 0, err
 	}

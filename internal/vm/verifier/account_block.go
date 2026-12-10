@@ -928,7 +928,10 @@ func (v *accountBlockVerifier) previous(block *nom.AccountBlock) error {
 			}
 		}
 	}
-	return v.verifyDescendantContiguity(block)
+	if v.contractReceiveRules {
+		return v.verifyDescendantContiguity(block)
+	}
+	return nil
 }
 
 // Step 7: momentumAcknowledged.
@@ -1002,15 +1005,10 @@ func (v *accountBlockVerifier) matchesEmbeddedRefundRecovery(
 	if err != nil || sendBlock == nil {
 		return false, err
 	}
-	if !types.IsEmbeddedAddress(sendBlock.Address) || sendBlock.ToAddress != types.TokenContract {
-		return false, nil
-	}
-	if len(sendBlock.Data) < len(vmerr.TokenBurnSelector) {
-		return false, nil
-	}
-	var sel [4]byte
-	copy(sel[:], sendBlock.Data[:4])
-	if sel != vmerr.TokenBurnSelector {
+	if !types.IsEmbeddedAddress(sendBlock.Address) ||
+		sendBlock.ToAddress != types.TokenContract ||
+		sendBlock.Amount.IsZero() ||
+		!bytes.Equal(sendBlock.Data, vmerr.TokenBurnSelector[:]) {
 		return false, nil
 	}
 	activeAtSend, err := isSporkActiveAtHeight(v.ac.frontierStore, sendConfHeight, types.Hash(v.params.Config().EmbeddedRefundSporkID))
@@ -1231,15 +1229,17 @@ func (v *accountBlockVerifier) descendantBlocks(block *nom.AccountBlock) error {
 		}
 		return nil
 	}
-	if err := v.verifyDescendantContiguity(block); err != nil {
-		return err
+	if v.contractReceiveRules {
+		if err := v.verifyDescendantContiguity(block); err != nil {
+			return err
+		}
 	}
 
 	for _, desc := range block.DescendantBlocks {
 		if desc == nil {
 			return vmerr.DescendantVerifyError(vmerr.ErrABMHeightMissing)
 		}
-		if desc.Address != block.Address {
+		if v.contractReceiveRules && desc.Address != block.Address {
 			return vmerr.DescendantVerifyError(vmerr.ErrABPreviousMissing)
 		}
 		if desc.MomentumAcknowledged != block.MomentumAcknowledged {
@@ -1248,10 +1248,10 @@ func (v *accountBlockVerifier) descendantBlocks(block *nom.AccountBlock) error {
 		if err := v.all(desc); err != nil {
 			return vmerr.DescendantVerifyError(err)
 		}
-		if desc.BlockType != nom.BlockTypeContractSend {
-			return vmerr.DescendantVerifyError(vmerr.ErrABTypeMustBeContract)
-		}
 		if v.contractReceiveRules {
+			if desc.BlockType != nom.BlockTypeContractSend {
+				return vmerr.DescendantVerifyError(vmerr.ErrABTypeMustBeContract)
+			}
 			if err := v.hash(desc); err != nil {
 				return vmerr.DescendantVerifyError(err)
 			}

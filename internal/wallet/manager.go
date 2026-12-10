@@ -49,7 +49,7 @@ func (m *Manager) ListKeyFiles() ([]string, error) {
 			continue
 		}
 		name := e.Name()
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, "~") {
 			continue
 		}
 		paths = append(paths, filepath.Join(m.dir, name))

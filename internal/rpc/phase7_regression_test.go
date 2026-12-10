@@ -249,12 +249,14 @@ func TestPhase7_P704_WSSubscriptionsFireStrictlyOnMomentumCommitBatched(t *testi
 		t.Fatalf("uncommitted blocks MUST NOT fire WS subscriptions, got: %s", raw)
 	}
 
-	// Commit BOTH blocks in ONE momentum -> EACH of the 4 subscriptions MUST receive
-	// exactly ONE batched notification containing BOTH blocks [s1, s2]!
+	// Commit BOTH blocks in ONE momentum -> allAccountBlocks, accountBlocksByAddress(alice),
+	// and unreceivedAccountBlocksByAddress(bob) each receive ONE batched notification
+	// containing BOTH blocks [s1, s2] (accountBlocksByAddress matches blk.Address only, matching go-zenon).
+	_ = subBob
 	env.commitMomentumWithBlocks(t, []*nom.AccountBlock{s1, s2}, 10)
 
-	got := make(map[string][]rpc.SubAccountBlockEvent, 4)
-	for i := 0; i < 4; i++ {
+	got := make(map[string][]rpc.SubAccountBlockEvent, 3)
+	for i := 0; i < 3; i++ {
 		_, raw, err := ws.readServerFrame(2 * time.Second)
 		if err != nil {
 			t.Fatalf("read batched push %d: %v", i, err)
@@ -271,7 +273,7 @@ func TestPhase7_P704_WSSubscriptionsFireStrictlyOnMomentumCommitBatched(t *testi
 		}
 		got[notif.Params.Subscription] = notif.Params.Result
 	}
-	for _, sid := range []string{subAll, subAlice, subBob, subBobUnrecv} {
+	for _, sid := range []string{subAll, subAlice, subBobUnrecv} {
 		evs := got[sid]
 		if len(evs) != 2 || evs[0].Hash != s1.Hash.String() || evs[1].Hash != s2.Hash.String() {
 			t.Fatalf("sub %s expected 1 batched notification of [s1, s2], got %+v", sid, evs)
@@ -691,8 +693,8 @@ func TestPhase7_P710_TimeChallengesEnvelopeObject(t *testing.T) {
 
 	// 2. Populated case -> {"count":1,"list":[{"MethodName":...,"ParamsHash":...,"ChallengeStartHeight":...}]}
 	p := storage.NewPatch()
-	tcRaw, _ := abi_common.CommonABI().PackVariable("timeChallengeInfo", "SetAdministrator", makeHash(888), uint64(42))
-	tck := abi_common.TimeChallengeKey("SetAdministrator")
+	tcRaw, _ := abi_common.CommonABI().PackVariable("timeChallengeInfo", "ChangeAdministrator", makeHash(888), uint64(42))
+	tck := abi_common.TimeChallengeKey("ChangeAdministrator")
 	p.Put(contractStorageKey(types.BridgeContract, tck[:]), tcRaw)
 	p.Put(contractStorageKey(types.LiquidityContract, tck[:]), tcRaw)
 
@@ -709,7 +711,7 @@ func TestPhase7_P710_TimeChallengesEnvelopeObject(t *testing.T) {
 			t.Fatalf("unmarshal %s: %v (%s)", method, err, res)
 		}
 		if envObj.Count != 1 || len(envObj.List) != 1 ||
-			envObj.List[0].MethodName != "SetAdministrator" || envObj.List[0].ChallengeStartHeight != 42 {
+			envObj.List[0].MethodName != "ChangeAdministrator" || envObj.List[0].ChallengeStartHeight != 42 {
 			t.Fatalf("%s(populated) mismatch: %+v (%s)", method, envObj, res)
 		}
 		if !strings.Contains(string(res), `"MethodName":`) || !strings.Contains(string(res), `"ParamsHash":`) || !strings.Contains(string(res), `"ChallengeStartHeight":`) {

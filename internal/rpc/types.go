@@ -217,14 +217,19 @@ type Backend struct {
 	vmContextWrap func(abi_common.VmContext) abi_common.VmContext
 }
 
-// contractVmContext builds the read-only VmContext of contract over ms,
-// wrapped by b.vmContextWrap when a test has installed one.
+// contractVmContext builds the read-only VmContext of contract over ms (plus
+// any uncommitted AccountPool frontier state on b.AccountPool), wrapped by
+// b.vmContextWrap when a test has installed one.
 func (b *Backend) contractVmContext(ms *chain.MomentumStore, contract types.Address) (abi_common.VmContext, error) {
-	vctx, err := newRPCVmContext(ms, contract, b.params(), b.Consensus)
+	var ap *chain.AccountPool
+	if b != nil {
+		ap = b.AccountPool
+	}
+	vctx, err := newRPCVmContextWithPool(ms, ap, contract, b.params(), b.Consensus)
 	if err != nil {
 		return nil, err
 	}
-	if b.vmContextWrap != nil {
+	if b != nil && b.vmContextWrap != nil {
 		return b.vmContextWrap(vctx), nil
 	}
 	return vctx, nil
@@ -414,12 +419,22 @@ type rpcVmContext struct {
 }
 
 func newRPCVmContext(ms *chain.MomentumStore, contractAddr types.Address, params *common.ProtocolParams, cons engine.EpochStatsProvider) (*rpcVmContext, error) {
+	return newRPCVmContextWithPool(ms, nil, contractAddr, params, cons)
+}
+
+func newRPCVmContextWithPool(ms *chain.MomentumStore, ap *chain.AccountPool, contractAddr types.Address, params *common.ProtocolParams, cons engine.EpochStatsProvider) (*rpcVmContext, error) {
 	if ms == nil {
 		return nil, &RPCError{Code: ErrCodeDefault, Message: "momentum store unavailable"}
 	}
+	var as *chain.AccountStore
+	if ap != nil {
+		as = ap.FrontierAccountStoreOverMomentumStore(ms, contractAddr)
+	} else {
+		as = ms.GetAccountStore(contractAddr)
+	}
 	return &rpcVmContext{
 		ms:     ms,
-		as:     ms.GetAccountStore(contractAddr),
+		as:     as,
 		params: params,
 		cons:   cons,
 	}, nil

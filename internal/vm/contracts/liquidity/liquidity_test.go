@@ -262,8 +262,11 @@ func TestLiquidityFundAndBurnZnn(t *testing.T) {
 	if err != nil || len(zeroFundBlks) != 2 || !zeroFundBlks[0].Amount.IsZero() || !zeroFundBlks[1].Amount.IsZero() {
 		t.Fatalf("Fund(0,0 post-accel) = (%+v, %v), want 2 zero-amount Donate descendants", zeroFundBlks, err)
 	}
-	if _, err := execLiq(t, full, ctx, SelectorBurnZnn, &nom.AccountBlock{Address: sporkAddr, Data: burnZero}); !errors.Is(err, vmerr.ErrInvalidTokenOrAmount) {
-		t.Fatalf("BurnZnn(0 post-accel) err = %v, want ErrInvalidTokenOrAmount", err)
+	// BurnZnn(0) post-AcceleratorSpork emits a 0-amount Token.Burn ContractSend
+	// (matching go-zenon liquidity.go:274-294; VM Step 5 rolls back on Token.Burn.ValidateSendBlock).
+	zeroBlks, err := execLiq(t, full, ctx, SelectorBurnZnn, &nom.AccountBlock{Address: sporkAddr, Data: burnZero})
+	if err != nil || len(zeroBlks) != 1 || !zeroBlks[0].Amount.IsZero() {
+		t.Fatalf("BurnZnn(0 post-accel) = (%+v, %v), want 1 zero-amount burn descendant", zeroBlks, err)
 	}
 
 	// Funded balance emits Donate to AcceleratorContract & Burn to TokenContract!
@@ -527,9 +530,9 @@ func TestLiquidityErrInvalidRewardsPruningAndGovernance(t *testing.T) {
 		t.Fatalf("Donate(custom non-zero ZTS) err = %v, want nil (P5-12)", err)
 	}
 	if _, err := execLiq(t, full, ctx, SelectorDonate, &nom.AccountBlock{
-		Address: liqAddr(50), TokenStandard: types.ZeroTokenStandard, Amount: common.FromUint64(500), Data: abi_common.PackDonate(),
+		Address: liqAddr(50), TokenStandard: types.ZeroTokenStandard, Amount: common.ZeroUint256(), Data: abi_common.PackDonate(),
 	}); !errors.Is(err, vmerr.ErrInvalidTokenOrAmount) {
-		t.Fatalf("Donate(ZeroTokenStandard) err = %v, want ErrInvalidTokenOrAmount", err)
+		t.Fatalf("Donate(Amount==0) err = %v, want ErrInvalidTokenOrAmount", err)
 	}
 
 	// 2. Pre-DP wrapped percentages summing > 100% cause Update() to fail with ErrInvalidRewards!
@@ -968,7 +971,8 @@ func TestP5_12_P5_13_DonateAnyNonZeroZTSAndUnlockZeroZTS(t *testing.T) {
 	if _, err := donateM.ReceiveBlock(ctx, customDonate); err != nil {
 		t.Fatalf("P5-12 Donate ReceiveBlock(custom ZTS): %v", err)
 	}
-	// Donate still rejects Amount == 0 and ZeroTokenStandard.
+	// Donate checks Amount == 0 only in ValidateSendBlock (matching go-zenon common.go:368;
+	// ZeroTokenStandard with Amount > 0 is rejected earlier by the AccountBlock verifier).
 	if err := donateM.ValidateSendBlock(&nom.AccountBlock{
 		Address: liqAddr(9), TokenStandard: customZTS, Amount: common.ZeroUint256(), Data: abi_common.PackDonate(),
 	}); !errors.Is(err, vmerr.ErrInvalidTokenOrAmount) {
@@ -976,8 +980,8 @@ func TestP5_12_P5_13_DonateAnyNonZeroZTSAndUnlockZeroZTS(t *testing.T) {
 	}
 	if err := donateM.ValidateSendBlock(&nom.AccountBlock{
 		Address: liqAddr(9), TokenStandard: types.ZeroTokenStandard, Amount: common.FromUint64(1), Data: abi_common.PackDonate(),
-	}); !errors.Is(err, vmerr.ErrInvalidTokenOrAmount) {
-		t.Fatalf("Donate(ZeroZTS): got %v, want ErrInvalidTokenOrAmount", err)
+	}); err != nil {
+		t.Fatalf("Donate(ZeroZTS, Amount>0) direct ValidateSendBlock: got %v, want nil (matching go-zenon)", err)
 	}
 
 	// P5-13: UnlockLiquidityStakeEntries accepts ZeroTokenStandard with Amount == 0 on send & receive!

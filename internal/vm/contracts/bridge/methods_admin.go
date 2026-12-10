@@ -415,7 +415,10 @@ func (*RemoveTokenPairMethod) validateSend(block *nom.AccountBlock, repack bool)
 	if !block.Amount.IsZero() {
 		return p, vmerr.ErrInvalidTokenOrAmount
 	}
-	if !IsHexAddress(p.TokenAddress) || p.TokenStandard == types.ZeroTokenStandard {
+	// Match go-zenon RemoveTokenPairMethod.ValidateSendBlock: only TokenAddress
+	// hex format is checked on send admission; ZeroTokenStandard is accepted on
+	// send (unlike SetTokenPair) and handled on the receive path (issue #151).
+	if !IsHexAddress(p.TokenAddress) {
 		return p, vmerr.ErrForbiddenParam
 	}
 	if repack {
@@ -437,6 +440,9 @@ func (m *RemoveTokenPairMethod) ReceiveBlock(ctx abi_common.VmContext, sendBlock
 	p, err := m.validateSend(sendBlock, false)
 	if err != nil {
 		return nil, err
+	}
+	if abi_common.IsConsensusHardeningEnforced(ctx) && p.TokenStandard == types.ZeroTokenStandard {
+		return nil, vmerr.ErrForbiddenParam
 	}
 	bi, err := GetBridgeInfo(ctx)
 	if err != nil {
@@ -1273,28 +1279,38 @@ func (m *ProposeAdministratorMethod) ReceiveBlock(ctx abi_common.VmContext, send
 	}
 	si.GuardiansVotes[slot] = proposed
 
-	// Strict majority votes > len(Guardians)/2: uint8 counter pre-DP, int post-DP!
-	var reached bool
+	// Strict majority votes > len(Guardians)/2: uint8 threshold & counter pre-DP, int post-DP!
+	var elected *types.Address
 	if ctx.IsSporkActive(abi_common.DynamicPlasmaSporkID(ctx, m.params)) {
-		count := 0
-		for _, v := range si.GuardiansVotes {
-			if v == proposed {
-				count++
+		votes := make(map[types.Address]int, len(si.GuardiansVotes))
+		threshold := len(si.Guardians) / 2
+		for _, vote := range si.GuardiansVotes {
+			if !vote.IsZero() {
+				votes[vote]++
+				if votes[vote] > threshold {
+					v := vote
+					elected = &v
+					break
+				}
 			}
 		}
-		reached = count > len(si.Guardians)/2
 	} else {
-		var count uint8
-		for _, v := range si.GuardiansVotes {
-			if v == proposed {
-				count++
+		votes := make(map[types.Address]uint8, len(si.GuardiansVotes))
+		threshold := uint8(len(si.Guardians) / 2)
+		for _, vote := range si.GuardiansVotes {
+			if !vote.IsZero() {
+				votes[vote]++
+				if votes[vote] > threshold {
+					v := vote
+					elected = &v
+					break
+				}
 			}
 		}
-		reached = int(count) > len(si.Guardians)/2
 	}
 
-	if reached {
-		bi.Administrator = proposed
+	if elected != nil {
+		bi.Administrator = *elected
 		if err := SaveBridgeInfo(ctx, bi); err != nil {
 			return nil, err
 		}

@@ -299,9 +299,17 @@ func TestKeyFileEncryptDecryptSchemaAtomicWriteAndFastReject(t *testing.T) {
 		t.Fatalf("wrong password err = %v, want %v", err, ErrDecryptFailed)
 	}
 
-	// Address mismatch fails (and never returns a non-nil KeyStore)
+	// Zero BaseAddress is accepted (go-zenon parity for keyfiles without baseAddress),
+	// while a non-zero mismatched BaseAddress fails (and never returns a non-nil KeyStore).
+	zeroAddrKF := *loaded
+	zeroAddrKF.BaseAddress = types.ZeroAddress
+	if decZero, err := zeroAddrKF.Decrypt(password); err != nil || decZero == nil {
+		t.Fatalf("ZeroAddress baseAddress = (%v, %v), want valid KeyStore", decZero, err)
+	} else {
+		decZero.Zeroize()
+	}
 	badAddrKF := *loaded
-	badAddrKF.BaseAddress = types.ZeroAddress
+	badAddrKF.BaseAddress = types.PillarContract
 	if gotKS, err := badAddrKF.Decrypt(password); !errors.Is(err, ErrKeyFileAddressMismatch) || gotKS != nil {
 		t.Fatalf("address mismatch = (%v, %v), want (nil, %v)", gotKS, err, ErrKeyFileAddressMismatch)
 	}

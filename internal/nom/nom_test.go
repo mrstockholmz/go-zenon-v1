@@ -424,15 +424,21 @@ func TestAccountBlockProtoRLPJSONAndTag16Skip(t *testing.T) {
 	if _, err := DecodeAccountBlockRLP(append(append([]byte(nil), rlpBytes...), 0x00)); !errors.Is(err, rlp.ErrTrailingBytes) {
 		t.Fatalf("RLP trailing byte err = %v", err)
 	}
-	// Amount == 2^255 must be rejected by DecodeAccountBlockRLP.
+	// Amount == 2^255 decodes on RLP wire (matching go-zenon go-ethereum/rlp;
+	// consensus MaxAmount 2^255-1 is enforced in verifier, not RLP decode).
 	badAmtBlk := sampleAccountBlock()
 	badAmtBlk.Amount = common.Uint256{0, 0, 0, 1 << 63}
 	badAmtRLP, err := badAmtBlk.EncodeRLP()
 	if err != nil {
 		t.Fatalf("EncodeRLP(2^255): %v", err)
 	}
-	if _, err := DecodeAccountBlockRLP(badAmtRLP); !errors.Is(err, rlp.ErrUintOverflow) {
-		t.Fatalf("DecodeAccountBlockRLP(2^255) err = %v, want rlp.ErrUintOverflow", err)
+	dec255, err := DecodeAccountBlockRLP(badAmtRLP)
+	if err != nil || dec255.Amount != badAmtBlk.Amount {
+		t.Fatalf("DecodeAccountBlockRLP(2^255) = (%v, %v), want exact round-trip", dec255, err)
+	}
+	// Null elements inside descendantBlocks JSON array are rejected (matching go-zenon).
+	if err := (&AccountBlock{}).UnmarshalJSON([]byte(`{"nonce":"0123456789abcdef","descendantBlocks":[null]}`)); err == nil {
+		t.Fatal("UnmarshalJSON accepted null descendantBlock")
 	}
 
 	// 3. JSON round-trip + schema checks (nil vs empty []byte, proto->null vs RLP->"", usedPlasma, required nonce, >77 digits, case-folding).
